@@ -4,7 +4,7 @@ import {
   Vector2, Vector3, type Group, type Material, type PerspectiveCamera,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import type { Place } from '../track/coralRun';
+import type { Place } from '../track/track';
 import { lump, merge, paint } from './geometry';
 import { palette } from './palette';
 import type { Quality } from './quality';

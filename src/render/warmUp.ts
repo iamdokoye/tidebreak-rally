@@ -1,5 +1,5 @@
 import type { InstancedMesh, Object3D } from 'three';
-import type { CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 import type { RaceView } from './raceView';
 import type { Scenery } from './scenery';
 import type { Stage } from './stage';
@@ -16,7 +16,7 @@ export const nextFrame = () =>
  * is what makes a game stutter early on. So draw everything once behind the
  * loading screen, including what is normally hidden: flames, shields, mines, drones.
  */
-export async function warmUp(stage: Stage, scenery: Scenery, view: RaceView, track: CoralRun, spots: number, progress: (share: number) => void) {
+export async function warmUp(stage: Stage, scenery: Scenery, view: RaceView, track: Track, spots: number, progress: (share: number) => void) {
   const { camera } = view.chase;
   progress(0.05);
   await nextFrame();
@@ -58,7 +58,7 @@ export async function warmUp(stage: Stage, scenery: Scenery, view: RaceView, tra
   camera.updateMatrixWorld();
 }
 
-function lookFrom(track: CoralRun, view: RaceView, s: number) {
+function lookFrom(track: Track, view: RaceView, s: number) {
   const { camera } = view.chase;
   const at = track.poseAt(s);
   const to = track.poseAt(s + 25);
@@ -67,23 +67,28 @@ function lookFrom(track: CoralRun, view: RaceView, s: number) {
   camera.updateMatrixWorld();
 }
 
-/** Real milliseconds per frame, averaged over the busiest views. Waits for the graphics chip, not just the processor. */
-export async function timeFrames(stage: Stage, scenery: Scenery, view: RaceView, track: CoralRun) {
+/**
+ * Real milliseconds per frame, averaged over the busiest views. Waits for the graphics chip, not just the processor.
+ * Other programs sharing the chip only ever add time, so each view counts its quickest frame.
+ */
+export async function timeFrames(stage: Stage, scenery: Scenery, view: RaceView, track: Track) {
   const { camera } = view.chase;
-  const times: number[] = [];
-  for (const s of [track.length - 60, 380, 980]) {
+  const views = [track.length - 60, 380, 980];
+  let total = 0;
+  for (const s of views) {
     lookFrom(track, view, s);
     scenery.update(0, 1, camera, [], []);
     stage.focusShadows(camera.position);
+    let best = Infinity;
     // The first is thrown away: it may still be building something.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const start = performance.now();
       stage.render(camera, i);
       stage.finish();
-      if (i > 0) times.push(performance.now() - start);
+      if (i > 0) best = Math.min(best, performance.now() - start);
     }
+    total += best;
     await nextFrame();
   }
-  times.sort((a, b) => a - b);
-  return times[Math.floor(times.length * 0.6)];
+  return total / views.length;
 }

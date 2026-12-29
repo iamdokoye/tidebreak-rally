@@ -1,16 +1,14 @@
 import {
-  ACESFilmicToneMapping, BackSide, DirectionalLight, Fog, HemisphereLight, type Light, Mesh, MeshBasicMaterial, PCFShadowMap, PlaneGeometry,
-  PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, Vector3, WebGLRenderer, type PerspectiveCamera,
+  ACESFilmicToneMapping, BackSide, Color, DataTexture, DirectionalLight, Fog, HemisphereLight, type Light, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, PCFShadowMap, PlaneGeometry,
+  PMREMGenerator, RepeatWrapping, RGBAFormat, Scene, ShaderMaterial, SphereGeometry, Vector3, WebGLRenderer, type PerspectiveCamera, type WebGLRenderTarget,
 } from 'three';
 import { config } from '../config';
+import { lerp, seeded } from '../core/math';
 import { GlowPipeline } from './glow';
 import { GLOW_LAYER } from './materials';
-import { color, palette } from './palette';
 import type { Quality } from './quality';
+import type { Theme } from './themes';
 
-/** Direction towards the low late-afternoon sun. */
-export const SUN = new Vector3(-0.62, 0.4, 0.68).normalize();
-export const FOG = { near: 90, far: 2000 };
 const SHADOW_RANGE = 55;
 
 /** Renderer, sky, sunlight and bounce light. */
@@ -18,25 +16,30 @@ export class Stage {
   readonly scene = new Scene();
   readonly renderer: WebGLRenderer;
   readonly pipeline = new GlowPipeline();
-  private sky = createSky();
-  private sun = new DirectionalLight(palette.sun, 4.2);
-  private lightRight = new Vector3().crossVectors(new Vector3(0, 1, 0), SUN).normalize();
-  private lightUp = new Vector3().crossVectors(SUN, this.lightRight);
+  private sky = createSky(noiseTexture());
+  private sun = new DirectionalLight();
+  private fill = new HemisphereLight();
+  private fog = new Fog(0xffffff);
+  private toSun = new Vector3(0, 1, 0);
+  private lightRight = new Vector3();
+  private lightUp = new Vector3();
+  private bounce: WebGLRenderTarget | null = null;
+  private exposure = 1;
   private quality!: Quality;
   private scale = 1;
   private pixel = new Uint8Array(4);
   private width = 2;
   private height = 2;
 
-  constructor(canvas: HTMLCanvasElement, quality: Quality) {
+  constructor(canvas: HTMLCanvasElement, quality: Quality, theme: Theme) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.autoClear = false;
     this.renderer.setClearColor(0x000000, 0);
 
-    this.scene.fog = new Fog(palette.haze, FOG.near, FOG.far);
-    this.scene.add(new HemisphereLight('#d9d2ec', '#f2b878', 0.8));
+    this.scene.fog = this.fog;
+    this.scene.add(this.fill);
     const { shadow } = this.sun;
     shadow.camera.left = shadow.camera.bottom = -SHADOW_RANGE;
     shadow.camera.right = shadow.camera.top = SHADOW_RANGE;
@@ -48,25 +51,57 @@ export class Stage {
     this.scene.add(this.sun, this.sun.target, this.sky);
     // Lit in the glow pass too: a different set of lights there would make every material re-check its shader twice a frame.
     for (const o of this.scene.children) if ((o as Light).isLight) o.layers.enable(GLOW_LAYER);
-    this.scene.environment = this.bounceLight();
-    this.scene.environmentIntensity = 0.55;
+    this.setTheme(theme);
     this.setQuality(quality);
   }
 
-  /** What shiny and shaded surfaces see: the sky above and warm sand below. */
-  private bounceLight() {
+  /** Sun, sky and air of a map. Nothing here changes a shader. */
+  setTheme(t: Theme) {
+    this.toSun.copy(t.sun);
+    this.lightRight.crossVectors(new Vector3(0, 1, 0), t.sun).normalize();
+    this.lightUp.crossVectors(t.sun, this.lightRight);
+    this.sun.color.set(t.sunColor);
+    this.sun.intensity = t.sunPower;
+    this.fill.color.set(t.fill[0]);
+    this.fill.groundColor.set(t.fill[1]);
+    this.fill.intensity = t.fill[2];
+    this.fog.color.set(t.sky.haze);
+    this.fog.near = t.fog.near;
+    this.fog.far = t.fog.far;
+    this.exposure = t.exposure;
+    const u = this.sky.material.uniforms;
+    for (const key of ['top', 'warm', 'haze', 'cloud', 'shade'] as const) u[key].value.set(t.sky[key]);
+    u.clouds.value = t.sky.clouds;
+    u.stars.value = t.sky.stars;
+    u.sunColor.value.set(t.sunColor);
+    u.sunDirection.value.copy(t.sun);
+    this.bounceLight(t);
+  }
+
+  /** What shiny and shaded surfaces see: the sky above and warm ground below. */
+  private bounceLight(t: Theme) {
     const room = new Scene();
-    const sky = createSky(false);
-    // Neutral-warm, or every shadow on the sand would turn green.
-    sky.material.uniforms.top.value.set('#a3a9d6');
-    sky.material.uniforms.haze.value.set('#e9d3c8');
-    const sand = new Mesh(new PlaneGeometry(3000, 3000).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: '#d9a268' }));
-    sand.position.y = -6;
-    room.add(sky, sand);
+    const sky = createSky(null);
+    const u = sky.material.uniforms;
+    u.top.value.set(t.bounce.top);
+    u.haze.value.set(t.bounce.haze);
+    u.warm.value.set(t.sky.warm);
+    u.sunColor.value.set(t.sunColor);
+    u.sunDirection.value.copy(t.sun);
+    const ground = new Mesh(new PlaneGeometry(3000, 3000).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: t.bounce.ground }));
+    ground.position.y = -6;
+    room.add(sky, ground);
     const maker = new PMREMGenerator(this.renderer);
-    const { texture } = maker.fromScene(room, 0.03, 0.1, 2000);
+    const before = this.bounce;
+    this.bounce = maker.fromScene(room, 0.03, 0.1, 2000);
     maker.dispose();
-    return texture;
+    before?.dispose();
+    for (const mesh of [sky, ground]) {
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    this.scene.environment = this.bounce.texture;
+    this.scene.environmentIntensity = t.bounce.power;
   }
 
   setQuality(q: Quality) {
@@ -123,12 +158,12 @@ export class Stage {
     const texel = (SHADOW_RANGE * 2) / Math.max(this.quality.shadows, 512);
     const r = Math.round(focus.dot(this.lightRight) / texel) * texel;
     const u = Math.round(focus.dot(this.lightUp) / texel) * texel;
-    this.sun.target.position.copy(SUN).multiplyScalar(focus.dot(SUN)).addScaledVector(this.lightRight, r).addScaledVector(this.lightUp, u);
-    this.sun.position.copy(this.sun.target.position).addScaledVector(SUN, 130);
+    this.sun.target.position.copy(this.toSun).multiplyScalar(focus.dot(this.toSun)).addScaledVector(this.lightRight, r).addScaledVector(this.lightUp, u);
+    this.sun.position.copy(this.sun.target.position).addScaledVector(this.toSun, 130);
   }
 
   render(camera: PerspectiveCamera, time: number) {
-    this.renderer.toneMappingExposure = config.effects.exposure;
+    this.renderer.toneMappingExposure = config.effects.exposure * this.exposure;
     this.sky.position.copy(camera.position);
     this.sky.material.uniforms.time.value = time;
     if (this.quality.bloom) {
@@ -141,17 +176,51 @@ export class Stage {
   }
 }
 
-function createSky(disc = true) {
+/** Tiling smooth noise, four sizes of it in one texture. */
+function noiseTexture() {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const random = seeded(41);
+  for (let channel = 0; channel < 4; channel++) {
+    const cells = 16 << channel;
+    const grid = Float32Array.from({ length: cells * cells }, random);
+    const at = (x: number, y: number) => grid[(y % cells) * cells + (x % cells)];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const [u, v] = [(x / size) * cells, (y / size) * cells];
+        const [i, j] = [Math.floor(u), Math.floor(v)];
+        const ease = (k: number) => k * k * (3 - 2 * k);
+        const [a, b] = [ease(u - i), ease(v - j)];
+        const value = lerp(lerp(at(i, j), at(i + 1, j), a), lerp(at(i, j + 1), at(i + 1, j + 1), a), b);
+        data[(y * size + x) * 4 + channel] = value * 255;
+      }
+    }
+  }
+  const texture = new DataTexture(data, size, size, RGBAFormat);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.minFilter = LinearMipmapLinearFilter;
+  texture.magFilter = LinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createSky(noise: DataTexture | null) {
   const material = new ShaderMaterial({
     side: BackSide,
     depthWrite: false,
     uniforms: {
       time: { value: 0 },
-      top: { value: color(palette.skyTop) },
-      warm: { value: color(palette.skyHorizon) },
-      haze: { value: color(palette.haze) },
-      sunColor: { value: color(palette.sun) },
-      sunDirection: { value: SUN },
+      top: { value: new Color() },
+      warm: { value: new Color() },
+      haze: { value: new Color() },
+      cloud: { value: new Color() },
+      shade: { value: new Color() },
+      clouds: { value: 0 },
+      stars: { value: 0 },
+      sunColor: { value: new Color() },
+      sunDirection: { value: new Vector3(0, 1, 0) },
+      noise: { value: noise },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDirection;
@@ -160,24 +229,40 @@ function createSky(disc = true) {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float time;
-      uniform vec3 top, warm, haze, sunColor, sunDirection;
+      uniform float time, clouds, stars;
+      uniform vec3 top, warm, haze, cloud, shade, sunColor, sunDirection;
+      uniform sampler2D noise;
       varying vec3 vDirection;
-      float puff(vec2 p) {
-        return sin(p.x * 3.0 + sin(p.y * 5.0)) * 0.5 + sin(p.x * 7.0 + 1.7 + p.y * 9.0) * 0.28 + sin(p.x * 13.0 + 4.0) * 0.12;
+      float cover(vec2 p) {
+        vec4 big = texture2D(noise, p * 0.035);
+        vec4 fine = texture2D(noise, p * 0.13 + big.rg * 0.05);
+        return big.r * 0.5 + big.g * 0.22 + fine.g * 0.15 + fine.b * 0.08 + fine.a * 0.05;
       }
       void main() {
         vec3 d = normalize(vDirection);
         float h = clamp(d.y, 0.0, 1.0);
-        // Warm around the sun, hazy blue away from it, meeting the fog colour at the horizon.
+        // Warm around the sun, hazy away from it, meeting the fog colour at the horizon.
         float side = max(dot(normalize(d.xz + 1e-5), normalize(sunDirection.xz)), 0.0);
-        vec3 low = mix(haze, warm, 0.25 + 0.75 * side * side);
-        vec3 c = mix(mix(haze, low, smoothstep(0.0, 0.08, h)), top, 1.0 - exp(-h * 4.6));
-        float cloud = smoothstep(0.2, 0.75, puff(vec2(atan(d.x, d.z) + time * 0.004, h * 6.0)));
-        cloud *= smoothstep(0.1, 0.2, h) * (1.0 - smoothstep(0.26, 0.42, h));
-        c = mix(c, vec3(1.0, 0.95, 0.88), cloud * 0.4);
+        vec3 low = mix(haze, warm, 0.2 + 0.8 * side * side);
+        vec3 c = mix(mix(haze, low, smoothstep(0.0, 0.07, h)), top, 1.0 - exp(-h * 4.2));
         float s = max(dot(d, sunDirection), 0.0);
-        c += sunColor * (pow(s, 10.0) * 0.2 + pow(s, 160.0) * 0.4 ${disc ? '+ smoothstep(0.9982, 0.9989, s) * 6.0' : ''});
+        c += sunColor * (pow(s, 8.0) * 0.16 + pow(s, 120.0) * 0.4 ${noise ? '+ smoothstep(0.9986, 0.9991, s) * 7.0' : ''});
+        ${noise ? `if (h > 0.015) {
+          // A flat layer of cloud seen from below, so it shrinks and thins towards the horizon.
+          vec2 p = d.xz / (h + 0.16) * 3.2 + time * 0.012;
+          float thick = cover(p);
+          float amount = smoothstep(1.0 - clouds, 1.22 - clouds, thick);
+          // Thinner towards the sun means lit.
+          float lit = clamp((thick - cover(p + normalize(sunDirection.xz) * 0.55)) * 3.2 + 0.55, 0.0, 1.0);
+          vec3 body = mix(shade, cloud, lit) + sunColor * pow(s, 14.0) * 0.5 * (1.0 - amount * 0.6);
+          if (stars > 0.0) {
+            vec2 cell = floor(d.xz / (h + 0.4) * 90.0);
+            float pick = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5);
+            vec2 off = fract(d.xz / (h + 0.4) * 90.0) - 0.5;
+            c += step(0.985, pick) * smoothstep(0.28, 0.0, length(off)) * smoothstep(0.25, 0.7, h) * stars * 0.8;
+          }
+          c = mix(c, body, amount * smoothstep(0.015, 0.16, h) * 0.88);
+        }` : ''}
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

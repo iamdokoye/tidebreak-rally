@@ -3,7 +3,7 @@ import { config } from '../config';
 import { angleDelta, clamp, damp, Spring } from '../core/math';
 import type { Vehicle } from '../physics/vehicle';
 import { Shake } from '../effects/screen';
-import type { CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 
 /**
  * Sprung chase camera. The springs act on angle, height and distance rather than
@@ -29,7 +29,7 @@ export class ChaseCamera {
   constructor(
     private vehicle: Vehicle,
     private view: { position: Vector3; rotation: Quaternion },
-    private track: CoralRun,
+    private track: Track,
   ) {}
 
   resize(width: number, height: number) {
@@ -63,8 +63,10 @@ export class ChaseCamera {
       want += angleDelta(want, travel) * c.driftSwing * clamp((ground - 3) / 6, 0, 1);
     }
     const yaw = this.yaw.update(this.yaw.value + angleDelta(this.yaw.value, want), c.yawSpring, dt) + this.orbit;
-    const height = this.height.update(p.y, c.heightSpring, dt);
-    const back = this.distance.update(c.distance + c.speedPull * speed + (boost.active ? c.boostPull : 0), c.pullSpring, dt);
+    // Stay low while the buggy hops, so it is seen to leave the ground.
+    const above = this.vehicle.hopped ? clamp(p.y - this.vehicle.rideHeight - this.groundAt(p.x, p.z, p.y), 0, 3) : 0;
+    const height = this.height.update(p.y - above * (1 - config.hop.cameraFollow), c.heightSpring, dt);
+    const back = this.distance.update(c.distance + c.speedPull * speed + c.boostPull * boost.power, c.pullSpring, dt);
 
     const side = this.behind ? -1 : 1;
     const position = this.camera.position.set(p.x + Math.sin(yaw) * back * side, height + c.height, p.z + Math.cos(yaw) * back * side);
@@ -82,7 +84,7 @@ export class ChaseCamera {
 
     // Tall screens see less to the sides, so widen them.
     const tall = clamp(1.2 - this.camera.aspect, 0, 0.7) * 28;
-    const fov = c.fov + c.fovSpeed * speed * speed + (boost.active ? c.fovBoost : 0);
+    const fov = c.fov + c.fovSpeed * speed * speed + c.fovBoost * boost.power;
     this.camera.fov = this.fov.update(fov, 6, dt) + tall;
     this.camera.updateProjectionMatrix();
   }

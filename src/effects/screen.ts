@@ -34,8 +34,8 @@ export class SpeedStreaks {
     this.mesh.renderOrder = 100;
   }
 
-  update(time: number, dt: number, boosting: boolean, aspect: number, reduced: boolean) {
-    this.level += ((boosting ? (reduced ? 0.35 : 1) : 0) - this.level) * damp(boosting ? 8 : 4, dt);
+  update(time: number, dt: number, boosting: number, aspect: number, reduced: boolean) {
+    this.level += (boosting * (reduced ? 0.35 : 1) - this.level) * damp(10, dt);
     this.mesh.visible = this.level > 0.02;
     const u = this.mesh.material.uniforms;
     u.time.value = time % 100;

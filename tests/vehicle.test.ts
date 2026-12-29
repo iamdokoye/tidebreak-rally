@@ -110,11 +110,40 @@ describe('drift', () => {
     });
     expect(car.boost.stored).toBe(stored);
     expect(top).toBeLessThan(config.engine.maxSpeed * 1.02);
-    car.step(go({ boost: true }), DT);
-    expect(car.boost.active).toBe(true);
-    expect(car.boost.stored).toBeCloseTo(stored - 1);
+  });
+
+  it('drains the tank smoothly for as long as boost is held, and no longer', () => {
+    run(car, 3, go());
+    car.boost.stored = 3;
+    run(car, 1, go({ boost: true }));
+    expect(car.boost.stored).toBeCloseTo(3 - 3 / config.boost.tankTime, 1);
+    run(car, 0.5, go());
+    const left = car.boost.stored;
     run(car, 1, go());
-    expect(car.forwardSpeed).toBeGreaterThan(config.engine.maxSpeed * 1.15);
+    expect(car.boost.stored).toBe(left);
+    run(car, 5, go({ boost: true }));
+    expect(car.boost.stored).toBe(0);
+    expect(car.boost.active).toBe(false);
+  });
+
+  it('eases the speed in and out of a boost, and of braking', () => {
+    run(car, 4, go());
+    car.boost.stored = 3;
+    const speeds = [car.forwardSpeed];
+    const note = () => speeds.push(car.forwardSpeed);
+    run(car, 3, go({ boost: true }), note);
+    const top = car.forwardSpeed;
+    expect(top).toBeGreaterThan(config.engine.maxSpeed * 1.2);
+    run(car, 3, go(), note);
+    const pulls = speeds.slice(1).map((v, i) => (v - speeds[i]) / DT);
+    console.log('boost: strongest push, strongest slowing (m/s2):', Math.max(...pulls).toFixed(1), Math.min(...pulls).toFixed(1));
+    const jumps = pulls.slice(1).map((p, i) => Math.abs(p - pulls[i]));
+    expect(Math.max(...jumps)).toBeLessThan(3.5);
+    expect(car.forwardSpeed).toBeLessThan(config.engine.maxSpeed * 1.04);
+    run(car, 0.05, go({ throttle: 0, brake: 1 }), note);
+    expect(car.forwardSpeed).toBeGreaterThan(config.engine.maxSpeed * 0.95);
+    run(car, 1.4, go({ throttle: 0, brake: 1 }));
+    expect(car.forwardSpeed).toBeLessThan(2);
   });
 });
 
@@ -135,10 +164,10 @@ describe('hop and air', () => {
     const y = car.current.position.y;
     let peak = 0;
     car.step(go({ hop: true }), DT);
-    run(car, 1.2, go(), () => (peak = Math.max(peak, car.current.position.y - y)));
+    run(car, 1.4, go(), () => (peak = Math.max(peak, car.current.position.y - y)));
     console.log('hop height', peak.toFixed(2));
-    expect(peak).toBeGreaterThan(0.4);
-    expect(peak).toBeLessThan(1.2);
+    expect(peak).toBeGreaterThan(1.7);
+    expect(peak).toBeLessThan(2.8);
     expect(car.landings).toBe(1);
     expect(car.drifting).toBe(false);
     expect(upright()).toBeGreaterThan(0.99);
@@ -152,17 +181,16 @@ describe('hop and air', () => {
     expect(large).toBeGreaterThan(medium + 0.1);
   });
 
-  it('pays extra for a finished trick, and nothing for a late one', () => {
-    const plain = flight(11);
+  it('does not fill the tank by hopping on the flat, and a second press in the air does nothing', () => {
     car.reset(flat.gridPose(0));
     car.boost.stored = 0;
     run(car, 1, go());
-    car.velocity.y += 11;
-    run(car, 0.15, go());
-    car.step(go({ hop: true }), DT);
-    run(car, 1.2, go());
-    expect(car.tricks).toBe(1);
-    expect(car.boost.stored).toBeGreaterThan(plain + config.hop.trickReward * 0.8);
+    let i = 0;
+    run(car, 6, () => go({ hop: i++ % 20 === 0 }));
+    expect(car.hops).toBeGreaterThan(3);
+    expect(car.landings).toBeGreaterThanOrEqual(car.hops - 1);
+    expect(car.hops).toBeLessThan(8);
+    expect(car.boost.stored).toBe(0);
   });
 
   it('levels out before landing from a crooked fall', () => {

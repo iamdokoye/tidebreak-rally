@@ -78,7 +78,7 @@ export class TyreMarks {
     this.vehicles.forEach((vehicle, n) => {
       const speed = vehicle.velocity.length();
       const slide = clamp((Math.abs(vehicle.slipAngle) - 0.1) / 0.3, 0, 1);
-      const soft = vehicle.surface === 'metal' || vehicle.surface === 'water' ? 0 : 0.28; // rolling still presses into sand
+      const soft = vehicle.surface === 'metal' || vehicle.surface === 'water' || vehicle.surface === 'asphalt' ? 0 : 0.28; // rolling still presses into sand
       const strength = speed > 4 ? Math.max(slide, vehicle.braking ? 0.8 : 0, soft) * (vehicle.surface === 'metal' ? 0.4 : 1) : 0;
       for (const trail of this.trails[n]) {
         const wheel = vehicle.wheels[trail.wheel];

@@ -10,13 +10,15 @@ export interface Quality {
   far: number;
   near: number;
   particles: number;
+  /** Fine relief on sand, tarmac and walls. */
+  detail: boolean;
 }
 
 export const LEVELS: Record<string, Quality> = {
-  low: { name: 'Low', pixelRatio: 1, shadows: 0, bloom: false, samples: 0, far: 170, near: 18, particles: 0.35 },
-  medium: { name: 'Medium', pixelRatio: 1.25, shadows: 1024, bloom: false, samples: 0, far: 260, near: 32, particles: 0.6 },
-  high: { name: 'High', pixelRatio: 1.5, shadows: 2048, bloom: true, samples: 0, far: 420, near: 60, particles: 1 },
-  ultra: { name: 'Ultra', pixelRatio: 2, shadows: 2048, bloom: true, samples: 4, far: 600, near: 90, particles: 1 },
+  low: { name: 'Low', pixelRatio: 1, shadows: 0, bloom: false, samples: 0, far: 170, near: 18, particles: 0.35, detail: false },
+  medium: { name: 'Medium', pixelRatio: 1.25, shadows: 1024, bloom: false, samples: 0, far: 260, near: 32, particles: 0.6, detail: false },
+  high: { name: 'High', pixelRatio: 1.5, shadows: 2048, bloom: true, samples: 0, far: 420, near: 60, particles: 1, detail: true },
+  ultra: { name: 'Ultra', pixelRatio: 2, shadows: 2048, bloom: true, samples: 4, far: 600, near: 90, particles: 1, detail: true },
 };
 const ORDER = ['low', 'medium', 'high'];
 /** Resolution steps, as a share of the level's own. */

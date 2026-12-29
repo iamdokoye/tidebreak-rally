@@ -1,11 +1,16 @@
-import { cleanCode, shareLink } from '../net/room';
-import { cleanPlayer, type Player } from '../net/protocol';
-import { formatTime, type Race } from '../race/race';
-import { BUGGIES, DRIVERS, PAINT } from '../race/roster';
-import { LEVELS, MODES, type Level, type Mode, type Rules } from '../race/rules';
+import { cleanCode } from '../net/room';
+import { roomLink } from '../net/site';
+import { cleanPlayer, SEATS, type Player } from '../net/protocol';
+import { computersFor, formatTime, type Race } from '../race/race';
+import { BUGGIES, CLASSES, DRIVERS, PAINT, type CarClass } from '../race/roster';
+import { LEVELS, MODES, type Rules } from '../race/rules';
+import { ITEM_NAMES } from '../race/items';
+import { ITEM_ICONS } from './icons';
+import type { Lobby } from '../net/room';
+import { MAPS, type MapId } from '../track/maps';
 import { ordinal } from './hud';
 
-export type ScreenName = 'home' | 'join' | 'lobby' | 'results' | 'busy' | null;
+export type ScreenName = 'title' | 'home' | 'join' | 'help' | 'lobby' | 'results' | 'busy' | null;
 
 export interface ScreenActions {
   race: () => void;
@@ -13,28 +18,75 @@ export interface ScreenActions {
   join: (code: string) => void;
   /** Name, buggy or driver changed. */
   change: (player: Player) => void;
-  /** Mode or difficulty changed. */
+  /** Map, mode or difficulty changed. */
   rules: (rules: Rules) => void;
   /** Rematch in the other mode. */
   swap: () => void;
   start: () => void;
   rematch: () => void;
   leave: () => void;
+  settings: () => void;
   click: () => void;
 }
 
 export interface LobbyState {
   code: string;
   hosting: boolean;
-  players: Player[];
+  lobby: Lobby;
   rules: Rules;
 }
 
+function row(name: string, status: string, load: number, paint = 'transparent') {
+  const li = document.createElement('li');
+  const who = document.createElement('b');
+  const what = document.createElement('small');
+  who.textContent = name;
+  what.textContent = status;
+  li.append(who, what);
+  li.classList.toggle('empty', load < 0);
+  li.style.setProperty('--paint', paint);
+  li.style.setProperty('--load', `${Math.max(0, load) * 100}%`);
+  return li;
+}
+/** One line per person in the room, with how far they are. `first` is the first player's place on the grid. */
+export function seatRows({ players, connecting }: Lobby, first = 0) {
+  const people = players.map((p, i) => row(p.name || 'Racer', p.load < 0 ? 'Lost connection' : p.load < 1 ? `Loading ${Math.round(p.load * 100)}%` : 'Ready', p.load, PAINT[first + i]));
+  return [...people, ...Array.from({ length: connecting }, () => row('New player', 'Connecting…', 0))];
+}
+
 /** A row of buttons where one is chosen. */
-const choices = (key: 'mode' | 'level', label: string, options: Record<string, { name: string }>) =>
+const choices = (key: keyof Rules, label: string, options: Record<string, { name: string }>) =>
   `<div class="choices" role="group" aria-label="${label}">${Object.entries(options).map(([id, o]) => `<button type="button" data-rule="${key}" data-value="${id}">${o.name}</button>`).join('')}</div>`;
 
-const BARS = [['speed', 'Speed'], ['accel', 'Acceleration'], ['handling', 'Handling'], ['weight', 'Weight']] as const;
+const ARROW = '<svg viewBox="0 0 12 20" aria-hidden="true"><path d="M2 1l9 9-9 9h-1l3-9-3-9z" fill="currentColor"/></svg>';
+
+/** Little pictures of the two maps, drawn here like everything else. */
+const palm = (x: number, y: number, s: number) => `<path transform="translate(${x} ${y}) scale(${s})" d="M-1 0C0-9 1-16 4-22C-2-26-8-24-11-19C-9-27-3-30 3-27C1-32-4-34-8-33C-2-38 5-35 6-28C9-34 16-35 20-30C15-31 10-29 8-26C14-28 19-24 20-17C16-22 11-24 7-23C4-16 3-9 3 0Z"/>`;
+const tower = (x: number, w: number, h: number) => `<path d="M${x} 60V${60 - h}h${w}V60z"/>`;
+const MAP_ART: Record<MapId, string> = {
+  coral: `<rect width="160" height="60" fill="#6b3f8f"/><path d="M0 14h160v30H0z" fill="#e8647a"/><path d="M0 28h160v16H0z" fill="#ff9d5c"/><circle cx="104" cy="38" r="13" fill="#ffe3a0"/><path d="M0 40h160v20H0z" fill="#2a8fa3"/><path d="M84 40h40l-8 3h-24zM92 46h26l-6 2h-14z" fill="#ffd58a"/><path d="M0 60V49C40 43 80 52 160 47V60z" fill="#7a4632"/><path d="M60 60C74 54 74 51 66 47h10C86 51 90 55 92 60z" fill="#d99a5e"/><g fill="#1d1430">${palm(20, 52, 1.1)}${palm(38, 54, 0.8)}${palm(142, 52, 1)}</g>`,
+  city: `<rect width="160" height="60" fill="#1b1c4d"/><path d="M0 20h160v40H0z" fill="#4d3278"/><path d="M0 36h160v24H0z" fill="#b8507e"/><g fill="#2a2256">${tower(4, 14, 30)}${tower(24, 11, 40)}${tower(58, 13, 34)}${tower(92, 10, 46)}${tower(108, 16, 28)}${tower(140, 13, 38)}</g><g fill="#120f2b">${tower(14, 13, 22)}${tower(40, 16, 27)}${tower(74, 14, 21)}${tower(124, 14, 25)}${tower(150, 10, 18)}</g><path d="M27 26h2v3h-2zM31 32h2v3h-2zM61 32h2v3h-2zM66 38h2v3h-2zM95 20h2v3h-2zM98 29h2v3h-2zM113 38h2v3h-2zM144 28h2v3h-2zM45 38h2v3h-2zM50 43h2v3h-2zM128 40h2v3h-2z" fill="#ffd27a"/><path d="M0 60v-6h160v6z" fill="#0c0a1c"/><path d="M0 55C50 40 100 40 160 52" fill="none" stroke="#2ee6f0" stroke-width="2"/>`,
+};
+const mapCards = `<div class="cards" role="group" aria-label="Track">${Object.entries(MAPS).map(([id, m]) => `<button type="button" data-rule="map" data-value="${id}"><svg viewBox="0 0 160 60" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${MAP_ART[id as MapId]}</svg><b>${m.name}</b></button>`).join('')}</div>`;
+
+const keys = (rows: [string, string][]) => rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+const KEYBOARD = keys([['W A S D', 'Drive'], ['Space', 'Drift'], ['Shift', 'Boost'], ['C', 'Hop'], ['E / X', 'Fire ahead / behind'], ['Z', 'Swap item'], ['Q / R', 'Look back / reset'], ['Esc / M', 'Settings / mute']]);
+const THUMBS = keys([['Left thumb', 'Steer'], ['Drift, Boost', 'Hold them'], ['Hop', 'Jump over trouble'], ['Item / Back', 'Fire ahead / behind'], ['⇄', 'Swap item']]);
+const GAMEPAD = keys([['RT / LT', 'Drive / brake'], ['A or RB', 'Drift'], ['B or LB', 'Boost'], ['Y', 'Hop'], ['X', 'Fire. Stick back: behind'], ['D-pad up', 'Swap item'], ['Back / Start', 'Reset / settings']]);
+const ITEM_HELP = {
+  emp: 'A ripple that stops engines. Hop over it.',
+  drone: 'Hunts the next racer.',
+  disc: 'Fast and straight. Hop or swerve.',
+  mine: 'Drop it, or lob it ahead.',
+  decoy: 'A fake you that bursts when hit.',
+  shield: 'Takes one hit for you.',
+} as const;
+
+/** The picker goes through the cars class by class. */
+const KINDS = Object.keys(CLASSES) as CarClass[];
+const LINE_UP = KINDS.flatMap((kind) => BUGGIES.map((_, i) => i).filter((i) => BUGGIES[i].kind === kind));
+
+const BARS = [['speed', 'Speed'], ['accel', 'Acceleration'], ['handling', 'Handling'], ['weight', 'Weight'], ['boost', 'Boost']] as const;
 
 /** Menu, joining, lobby and results. The parked buggies behind them are the real 3D scene. */
 export class Screens {
@@ -45,49 +97,83 @@ export class Screens {
 
   constructor(root: HTMLElement, private player: Player, private rules: Rules, private actions: ScreenActions) {
     root.innerHTML = `
-      <div class="screen side" data-el="home" hidden>
-        <h1>Tidebreak <br>Rally</h1>
-        <div data-el="homeGarage">
-          <div class="garage" data-el="garage">
-            <label class="name">Your name<input data-el="name" maxlength="12" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
-            <div class="picker"><button type="button" data-pick="buggy" data-by="-1" aria-label="Previous buggy">‹</button>
-              <div><b data-el="buggy"></b><small data-el="buggyBlurb"></small></div>
-              <button type="button" data-pick="buggy" data-by="1" aria-label="Next buggy">›</button></div>
-            <div class="bars">${BARS.map(([key, label]) => `<span>${label}</span><i data-bar="${key}"><u></u></i>`).join('')}</div>
-            <div class="picker"><button type="button" data-pick="driver" data-by="-1" aria-label="Previous driver">‹</button>
-              <div><b data-el="driver"></b><small data-el="driverBlurb"></small></div>
-              <button type="button" data-pick="driver" data-by="1" aria-label="Next driver">›</button></div>
-          </div>
+      <div class="screen wide title" data-el="title" hidden>
+        <div class="left">
+          ${document.querySelector('#loading svg')!.outerHTML}
+          <nav>
+            <button type="button" class="go" data-do="setup"><b>Play vs computer</b><small>Three laps against seven drivers</small></button>
+            <button type="button" data-do="askJoin"><b>Play with friends</b><small>Private room for 2 to 8, co-op or versus</small></button>
+            <button type="button" data-do="settings"><b>Settings</b></button>
+            <button type="button" data-do="help"><b>How to play</b></button>
+          </nav>
         </div>
-        <div class="rules"><span>Computer drivers</span>${choices('level', 'Computer drivers', LEVELS)}</div>
-        <button type="button" class="go" data-do="race">Race</button>
-        <div class="row"><button type="button" data-do="host">Create room</button><button type="button" data-do="askJoin">Join room</button></div>
-        <p class="error" data-el="error" role="alert"></p>
       </div>
 
-      <div class="screen side" data-el="join" hidden>
-        <h2>Join a room</h2>
-        <form data-el="joinForm">
-          <label class="name">Room code<input class="code" data-el="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go"></label>
-          <button class="go">Join</button>
-        </form>
-        <button type="button" data-do="home">Back</button>
+      <div class="screen wide" data-el="home" hidden>
+        <div class="left">
+          <section class="panel">
+            <header><h2>Race setup</h2><button type="button" data-do="title">Back</button></header>
+            <h3>Track</h3>${mapCards}
+            <h3>Computer drivers</h3>${choices('level', 'Computer drivers', LEVELS)}
+            <button type="button" class="go" data-do="race">Race</button>
+          </section>
+        </div>
+        <div class="right" data-el="homeGarage">
+          <section class="panel garage" data-el="garage">
+            <div class="choices kinds" role="group" aria-label="Kind of car">${KINDS.map((id) => `<button type="button" data-kind="${id}">${CLASSES[id]}</button>`).join('')}</div>
+            <div class="picker big"><button type="button" data-pick="buggy" data-by="-1" aria-label="Previous car">${ARROW}</button>
+              <div aria-live="polite"><h3 data-el="buggyCount"></h3><b data-el="buggy"></b></div>
+              <button type="button" data-pick="buggy" data-by="1" aria-label="Next car">${ARROW}</button></div>
+            <p class="perk"><b data-el="perk"></b><small data-el="cost"></small></p>
+            <div class="bars">${BARS.map(([key, label]) => `<span>${label}</span><i data-bar="${key}">${'<u></u>'.repeat(5)}</i>`).join('')}</div>
+            <div class="picker"><button type="button" data-pick="driver" data-by="-1" aria-label="Previous driver">${ARROW}</button>
+              <div><h3>Driver (looks only)</h3><b data-el="driver"></b></div>
+              <button type="button" data-pick="driver" data-by="1" aria-label="Next driver">${ARROW}</button></div>
+            <label class="name"><h3>Your name</h3><input data-el="name" maxlength="12" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
+          </section>
+        </div>
+      </div>
+
+      <div class="screen middle" data-el="join" hidden>
+        <header><h2>Play with friends</h2><button type="button" data-do="title">Back</button></header>
+        <div class="split">
+          <div><h3>Start a room</h3>${choices('mode', 'Mode', MODES)}<small data-mode-blurb></small>
+            <button type="button" class="go" data-do="host">Create room</button></div>
+          <div class="form"><label class="name"><h3>Or enter their code</h3><input class="code" data-el="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go"></label>
+            <button type="button" class="go" data-do="join">Join room</button></div>
+        </div>
         <p class="error" data-el="joinError" role="alert"></p>
       </div>
 
-      <div class="screen side" data-el="lobby" hidden>
-        <h2>Room <span class="code" data-el="roomCode"></span></h2>
-        <div class="row link" data-el="share"><button type="button" data-do="share" data-el="shareButton">Copy link</button></div>
-        <ul class="players" data-el="players"></ul>
-        <div class="rules" data-el="lobbyRules">${choices('mode', 'Mode', MODES)}<small data-el="modeBlurb"></small>
-          <div data-el="lobbyLevel"><span>Computer drivers</span>${choices('level', 'Computer drivers', LEVELS)}</div></div>
-        <div data-el="lobbyGarage"></div>
-        <button type="button" class="go" data-do="start" data-el="startButton">Start race</button>
-        <p class="hint" data-el="lobbyHint"></p>
-        <button type="button" data-do="leave">Leave room</button>
+      <div class="screen middle help" data-el="help" hidden>
+        <header><h2>How to play</h2><button type="button" data-do="title">Back</button></header>
+        <p>Finish three laps first. <b>Drift</b> through corners and <b>jump</b> to fill the boost dial, then hold <b>boost</b> to burn it. Glowing capsules hold items, and you can carry three.</p>
+        <div class="split">
+          <div>
+            <h3>Controls</h3>
+            <dl data-for="keyboard">${KEYBOARD}</dl><dl data-for="touch">${THUMBS}</dl><dl data-for="gamepad">${GAMEPAD}</dl>
+          </div>
+          <div><h3>Items</h3><ul class="items">${(Object.keys(ITEM_HELP) as (keyof typeof ITEM_HELP)[]).map((id) => `<li>${ITEM_ICONS[id]}<span><b>${ITEM_NAMES[id]}</b> ${ITEM_HELP[id]}</span></li>`).join('')}</ul></div>
+        </div>
       </div>
 
-      <div class="screen side" data-el="busy" hidden><h2 data-el="busyText"></h2><button type="button" data-do="leave">Cancel</button></div>
+      <div class="screen wide" data-el="lobby" hidden>
+        <div class="left">
+          <section class="panel">
+            <h2>Room <span class="code" data-el="roomCode"></span></h2>
+            <div class="row link" data-el="share"><button type="button" data-do="share" data-el="shareButton">Copy link</button><input data-el="linkText" aria-label="Room link" readonly hidden></div>
+            <ul class="players" data-el="players"></ul>
+            <div class="rules" data-el="lobbyRules"><h3>Track</h3>${mapCards}<h3>Mode</h3>${choices('mode', 'Mode', MODES)}<small data-mode-blurb></small>
+              <div data-el="lobbyLevel"><h3>Computer drivers</h3>${choices('level', 'Computer drivers', LEVELS)}</div></div>
+            <button type="button" class="go" data-do="start" data-el="startButton">Start race</button>
+            <p class="hint" data-el="lobbyHint"></p>
+            <button type="button" data-do="leave">Leave room</button>
+          </section>
+        </div>
+        <div class="right" data-el="lobbyGarage"></div>
+      </div>
+
+      <div class="screen middle narrow" data-el="busy" hidden><h2 data-el="busyText"></h2><button type="button" data-do="leave">Cancel</button></div>
 
       <div class="screen middle" data-el="results" hidden>
         <h2 data-el="resultTitle"></h2>
@@ -100,7 +186,7 @@ export class Screens {
 
     const run: Record<string, () => void> = {
       race: actions.race, host: actions.host, start: actions.start, rematch: actions.rematch, swap: actions.swap, leave: actions.leave,
-      askJoin: () => this.show('join'), home: () => this.show('home'), share: () => void this.share(),
+      askJoin: () => this.show('join'), join: () => join(), setup: () => this.show('home'), title: () => this.show('title'), help: () => this.show('help'), settings: actions.settings, share: () => void this.share(),
     };
     root.addEventListener('click', (e) => {
       const button = (e.target as Element).closest('button');
@@ -108,15 +194,17 @@ export class Screens {
       actions.click();
       if (button.dataset.do) run[button.dataset.do]();
       if (button.dataset.rule) {
-        Object.assign(this.rules, button.dataset.rule === 'mode' ? { mode: button.dataset.value as Mode } : { level: button.dataset.value as Level });
+        Object.assign(this.rules, { [button.dataset.rule]: button.dataset.value });
         this.drawRules(this.rules);
         actions.rules({ ...this.rules });
       }
       if (button.dataset.pick) {
         const key = button.dataset.pick as 'buggy' | 'driver';
-        const count = key === 'buggy' ? BUGGIES.length : DRIVERS.length;
-        this.change({ [key]: (this.player[key] + Number(button.dataset.by) + count) % count });
+        const order = key === 'buggy' ? LINE_UP : DRIVERS.map((_, i) => i);
+        const at = order.indexOf(this.player[key]) + Number(button.dataset.by) + order.length;
+        this.change({ [key]: order[at % order.length] });
       }
+      if (button.dataset.kind && button.dataset.kind !== BUGGIES[this.player.buggy].kind) this.change({ buggy: LINE_UP.find((i) => BUGGIES[i].kind === button.dataset.kind)! });
     });
     const name = this.el.name as HTMLInputElement;
     name.value = player.name === 'Racer' ? '' : player.name;
@@ -125,26 +213,28 @@ export class Screens {
     name.addEventListener('keydown', (e) => e.key === 'Enter' && name.blur());
     const code = this.el.code as HTMLInputElement;
     code.addEventListener('input', () => (code.value = cleanCode(code.value)));
-    this.el.joinForm.addEventListener('submit', (e) => {
-      e.preventDefault();
+    // Not a form: sites that show the game in a frame may block those.
+    const join = () => {
       if (code.value.length === 4) actions.join(code.value);
       else this.el.joinError.textContent = 'Codes have four letters.';
-    });
+    };
+    code.addEventListener('keydown', (e) => e.key === 'Enter' && join());
     this.drawGarage();
     this.drawRules(rules);
   }
 
-  private drawRules({ mode, level }: Rules) {
-    document.querySelectorAll<HTMLElement>('[data-rule]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.value === (b.dataset.rule === 'mode' ? mode : level))));
-    this.el.modeBlurb.textContent = MODES[mode].blurb;
+  private drawRules(rules: Rules) {
+    const { mode } = rules;
+    document.querySelectorAll<HTMLElement>('[data-rule]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.value === rules[b.dataset.rule as keyof Rules])));
+    document.querySelectorAll('[data-mode-blurb]').forEach((el) => (el.textContent = MODES[mode].blurb));
     this.el.lobbyLevel.hidden = !MODES[mode].computers;
   }
 
   show(name: ScreenName, error = '') {
     this.current = name;
-    for (const key of ['home', 'join', 'lobby', 'results', 'busy']) this.el[key].hidden = key !== name;
-    this.el.error.textContent = this.el.joinError.textContent = error;
-    if (name === 'home') this.drawRules(this.rules);
+    for (const key of ['title', 'home', 'join', 'help', 'lobby', 'results', 'busy']) this.el[key].hidden = key !== name;
+    this.el.joinError.textContent = error;
+    if (name === 'home' || name === 'join') this.drawRules(this.rules);
     // One garage, moved to whichever screen is using it.
     if (name === 'home') this.el.homeGarage.append(this.garage);
     if (name === 'lobby') this.el.lobbyGarage.append(this.garage);
@@ -163,29 +253,19 @@ export class Screens {
 
   setLobby(state: LobbyState) {
     this.lobby = state;
-    const { players, hosting, code, rules } = state;
+    const { lobby, hosting, code, rules } = state;
+    const { players, connecting, racing } = lobby;
     this.drawRules(rules);
     this.el.lobbyRules.querySelectorAll('button').forEach((b) => (b.disabled = !hosting));
     this.el.roomCode.textContent = code;
-    this.el.players.replaceChildren(
-      ...[0, 1].map((i) => {
-        const li = document.createElement('li');
-        const p = players[i];
-        const who = document.createElement('b');
-        who.textContent = p ? p.name : 'Waiting for a friend…';
-        li.classList.toggle('empty', !p);
-        // Humans take the last places on the grid.
-        li.style.setProperty('--paint', p ? PAINT[(MODES[rules.mode].computers ? PAINT.length - players.length : 0) + i] : 'transparent');
-        const what = document.createElement('small');
-        what.textContent = p ? `${BUGGIES[p.buggy].name}, ${DRIVERS[p.driver].name}` : 'Share the code or link';
-        li.append(who, what);
-        return li;
-      }),
-    );
+    const free = SEATS - players.length - connecting;
+    const open = Array.from({ length: Math.max(0, free) }, () => row('Open seat', '', -1));
+    this.el.players.replaceChildren(...seatRows(lobby, computersFor(players.length, rules)), ...open);
     this.el.startButton.hidden = !hosting;
     const short = players.length < MODES[rules.mode].players;
     (this.el.startButton as HTMLButtonElement).disabled = short;
-    this.el.lobbyHint.textContent = hosting ? (short ? 'A duel starts when your friend is here.' : players.length < 2 ? 'You can also start now against the computer.' : '') : 'The host starts the race.';
+    this.el.lobbyHint.textContent = racing ? 'A race is on. You are in the next one.' : hosting ? (short ? 'Versus starts when a friend is here.' : players.length < 2 ? 'You can also start now against seven computers.' : players.some((p) => p.load < 1) || connecting ? 'The race waits for anyone still loading.' : '') : 'The host starts the race.';
+    this.el.linkText.hidden = true;
     this.el.shareButton.textContent = 'share' in navigator && matchMedia('(pointer: coarse)').matches ? 'Share link' : 'Copy link';
   }
 
@@ -232,15 +312,17 @@ export class Screens {
     const buggy = BUGGIES[this.player.buggy];
     const driver = DRIVERS[this.player.driver];
     this.el.buggy.textContent = buggy.name;
-    this.el.buggyBlurb.textContent = buggy.blurb;
+    this.el.buggyCount.textContent = `Car ${LINE_UP.indexOf(this.player.buggy) + 1} of ${BUGGIES.length}`;
+    this.el.perk.textContent = buggy.perk;
+    this.el.cost.textContent = buggy.cost;
+    this.garage.querySelectorAll<HTMLElement>('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === buggy.kind)));
     this.el.driver.textContent = driver.name;
-    this.el.driverBlurb.textContent = driver.blurb;
-    for (const [key] of BARS) this.garage.querySelector<HTMLElement>(`[data-bar="${key}"] u`)!.style.width = `${buggy.bars[key] * 20}%`;
+    for (const [key] of BARS) this.garage.querySelectorAll(`[data-bar="${key}"] u`).forEach((u, i) => u.classList.toggle('on', i < buggy.bars[key]));
   }
 
   private async share() {
     if (!this.lobby) return;
-    const url = shareLink(this.lobby.code);
+    const url = roomLink(this.lobby.code);
     const button = this.el.shareButton;
     try {
       if ('share' in navigator && matchMedia('(pointer: coarse)').matches) {
@@ -251,7 +333,12 @@ export class Screens {
       button.textContent = 'Copied';
       setTimeout(() => (button.textContent = 'Copy link'), 1500);
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') window.prompt('Copy this link:', url);
+      if ((e as Error).name === 'AbortError') return;
+      // Copying is not allowed here, so show the link to copy by hand.
+      const text = this.el.linkText as HTMLInputElement;
+      text.value = url;
+      text.hidden = false;
+      text.select();
     }
   }
 }

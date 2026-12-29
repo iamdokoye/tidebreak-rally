@@ -1,6 +1,6 @@
 import type { Race } from '../race/race';
 import { PAINT } from '../race/roster';
-import type { CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 
 /** The track from above, with every racer on it. */
 export class Minimap {
@@ -10,7 +10,7 @@ export class Minimap {
   private left = 0;
   private top = 0;
 
-  constructor(private canvas: HTMLCanvasElement, track: CoralRun) {
+  constructor(private canvas: HTMLCanvasElement, track: Track) {
     const pad = 14;
     canvas.width = 400;
     canvas.height = 280;
@@ -38,13 +38,13 @@ export class Minimap {
       c.setLineDash(dash);
       c.stroke();
     };
-    for (const { ribbon } of track.shortcuts) line(5, 'rgb(255 250 240 / 0.7)', ribbon.x, ribbon.z, false, [4, 8]);
-    line(18, 'rgb(74 47 29 / 0.7)', x, z, true);
-    line(10, '#fffaf0', x, z, true);
+    for (const { ribbon } of track.shortcuts) line(5, 'rgb(46 230 240 / 0.8)', ribbon.x, ribbon.z, false, [4, 8]);
+    line(20, 'rgb(18 15 36 / 0.8)', x, z, true);
+    line(8, '#f6f3ff', x, z, true);
     const start = track.poseAt(0);
     c.setLineDash([]);
     c.lineWidth = 6;
-    c.strokeStyle = '#e8543f';
+    c.strokeStyle = '#ff6a3c';
     c.beginPath();
     for (const side of [-1, 1]) c.lineTo(this.left + start.x * this.scale - start.dz * 11 * side, this.top + start.z * this.scale + start.dx * 11 * side);
     c.stroke();
@@ -62,7 +62,7 @@ export class Minimap {
       c.fillStyle = PAINT[r.id];
       c.fill();
       c.lineWidth = r.id === me ? 5 : 3;
-      c.strokeStyle = r.id === me ? '#fffaf0' : '#4a2f1d';
+      c.strokeStyle = r.id === me ? '#ffffff' : '#120f24';
       c.stroke();
     }
   }

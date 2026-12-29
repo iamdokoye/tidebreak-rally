@@ -3,10 +3,10 @@ import type { SettingsStore } from '../ui/settings';
 import { noInput, Presses, withDeadZone, type DriveInput } from './types';
 
 /** Buttons of the browser's "standard" layout, named as on an Xbox pad. */
-const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, dpadLeft: 14, dpadRight: 15 };
+const BUTTON = { a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7, back: 8, start: 9, dpadUp: 12, dpadDown: 13, dpadLeft: 14, dpadRight: 15 };
 
 /**
- * RT accelerate, LT brake, A or RB drift, B or LB boost, Y hop, X item, Start menu, Back reset.
+ * RT accelerate, LT brake, A or RB drift, B or LB boost, Y hop, X item (stick back to fire it behind), d-pad up swap, Start menu, Back reset.
  * Pads have no events for their buttons, so `poll` runs every frame, even while paused.
  */
 export class GamepadInput {
@@ -40,9 +40,10 @@ export class GamepadInput {
       brake: value(BUTTON.lt) > 0.05 ? value(BUTTON.lt) : 0,
       steer,
       drift: !!(down[BUTTON.a] || down[BUTTON.rb]),
+      boost: !!(down[BUTTON.b] || down[BUTTON.lb]),
     };
-    if (tapped(BUTTON.b, BUTTON.lb)) this.presses.press('boost');
-    if (tapped(BUTTON.x)) this.presses.press('item');
+    if (tapped(BUTTON.x)) this.presses.press((pad.axes[1] ?? 0) > 0.5 || down[BUTTON.dpadDown] ? 'back' : 'item');
+    if (tapped(BUTTON.dpadUp)) this.presses.press('swap');
     if (tapped(BUTTON.y)) this.presses.press('hop');
     if (tapped(BUTTON.start)) this.actions.menu();
     if (tapped(BUTTON.back)) this.actions.reset();

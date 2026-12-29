@@ -1,0 +1,27 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "Tidebreak Rally",
+  "tagline": "auto",
+  "description": "Race chunky beach buggies through a sandy coast and a city at dusk. Pick from eight cars, drift and catch air to fill your boost, hop over EMP ripples, and use drones, discs and mines to reach first. Play solo against seven computer drivers, or with up to seven friends in a private room.",
+  "genre": "racing-sports",
+  "kind": "game",
+  "build": {
+    "command": "npm run build",
+    "output": "dist"
+  },
+  "controls": [
+    "keyboard",
+    "gamepad",
+    "touch"
+  ],
+  "players": {
+    "mode": "private",
+    "min": 1,
+    "max": 8
+  },
+  "requires": {
+    "renderer": "webgl2",
+    "orientation": "landscape"
+  },
+  "sdk": "^0.7"
+}

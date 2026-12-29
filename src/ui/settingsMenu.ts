@@ -3,30 +3,45 @@ import type { TiltInput } from '../input/tilt';
 import type { SettingsStore } from './settings';
 
 type KeysOf<T> = { [K in keyof Settings]: Settings[K] extends T ? K : never }[keyof Settings];
+/** Which controls a setting does anything for. Left out: all of them. */
+type For = 'touch' | 'tilt' | 'analog';
+
+interface Slider { key: KeysOf<number>; label: string; min: number; max: number; step: number; show: (v: number) => string; for?: For }
+interface Switch { key: KeysOf<boolean>; label: string; hint: string; for?: For }
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
-const SLIDERS: { key: KeysOf<number>; label: string; min: number; max: number; step: number; show: (v: number) => string }[] = [
+const SOUND: Slider[] = [
   { key: 'volumeMaster', label: 'Volume', min: 0, max: 1, step: 0.05, show: percent },
   { key: 'volumeMusic', label: 'Music', min: 0, max: 1, step: 0.05, show: percent },
   { key: 'volumeEffects', label: 'Sound effects', min: 0, max: 1, step: 0.05, show: percent },
-  { key: 'steerSensitivity', label: 'Steering sensitivity', min: 0.5, max: 2, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
-  { key: 'tiltSensitivity', label: 'Tilt sensitivity', min: 0.5, max: 2, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
-  { key: 'buttonSize', label: 'Control size', min: 0.75, max: 1.25, step: 0.05, show: (v) => `${Math.round(v * 100)}%` },
-  { key: 'raise', label: 'Raise controls', min: 0, max: 80, step: 5, show: (v) => `${v} px` },
 ];
-const SWITCHES: { key: KeysOf<boolean>; label: string; hint: string }[] = [
-  { key: 'reduceFlashes', label: 'Reduce shake and flashes', hint: 'Calmer camera, no flicker or streaks.' },
-  { key: 'autoAccelerate', label: 'Auto-accelerate', hint: 'Touch only. Off adds a Go button.' },
-  { key: 'tilt', label: 'Tilt to steer', hint: 'Turn the phone like a wheel.' },
-  { key: 'floatingPad', label: 'Pad follows thumb', hint: 'Centres wherever you touch.' },
-  { key: 'swapSides', label: 'Swap sides', hint: 'Steer with the right thumb.' },
+const FEEL: Slider[] = [
+  { key: 'steerSensitivity', label: 'Steering sensitivity', min: 0.5, max: 2, step: 0.05, show: percent, for: 'analog' },
+  { key: 'tiltSensitivity', label: 'Tilt sensitivity', min: 0.5, max: 2, step: 0.05, show: percent, for: 'tilt' },
+  { key: 'buttonSize', label: 'Control size', min: 0.75, max: 1.25, step: 0.05, show: percent, for: 'touch' },
+  { key: 'raise', label: 'Raise controls', min: 0, max: 80, step: 5, show: (v) => `${v} px`, for: 'touch' },
 ];
+const CALM: Switch = { key: 'reduceFlashes', label: 'Reduce shake and flashes', hint: 'Calmer camera, no flicker or streaks.' };
+const TOUCH: Switch[] = [
+  { key: 'autoAccelerate', label: 'Auto-accelerate', hint: 'Off adds a Go button.', for: 'touch' },
+  { key: 'tilt', label: 'Tilt to steer', hint: 'Turn the phone like a wheel.', for: 'touch' },
+  { key: 'floatingPad', label: 'Pad follows thumb', hint: 'Centres wherever you touch.', for: 'touch' },
+  { key: 'swapSides', label: 'Swap sides', hint: 'Steer with the right thumb.', for: 'touch' },
+];
+const SLIDERS = [...SOUND, ...FEEL];
+const SWITCHES = [CALM, ...TOUCH];
 
 const QUALITIES = ['auto', 'low', 'medium', 'high', 'ultra'];
 
+const only = (what?: For) => (what ? ` data-for="${what}"` : '');
+const slider = (s: Slider) => `<label class="slider"${only(s.for)}><span>${s.label}</span><output></output>
+  <input type="range" data-key="${s.key}" min="${s.min}" max="${s.max}" step="${s.step}"></label>`;
+const toggle = (s: Switch) => `<label class="switch"${only(s.for)}><span>${s.label}<small>${s.hint}</small></span><input type="checkbox" role="switch" data-key="${s.key}"></label>`;
+
 export interface MenuActions {
   reset: () => void;
-  tuning: () => void;
+  /** Null in the public game. */
+  tuning: (() => void) | null;
   quit: () => void;
   onToggle: (open: boolean) => void;
 }
@@ -41,7 +56,7 @@ export class SettingsMenu {
   constructor(root: HTMLElement, private store: SettingsStore, private tilt: TiltInput, private actions: MenuActions) {
     root.innerHTML = `
       <button class="gear" type="button" aria-label="Settings">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
           <path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.6"/><circle cx="9" cy="17" r="2.6"/>
         </svg>
       </button>
@@ -49,19 +64,17 @@ export class SettingsMenu {
         <section class="menu-card" role="dialog" aria-modal="true" aria-label="Settings">
           <header><h2>Settings</h2><button type="button" class="primary" data-do="close">Resume</button></header>
           <div class="columns">
-            <div>${SLIDERS.map(
-              (s) => `<label class="slider"><span>${s.label}</span><output></output>
-                <input type="range" data-key="${s.key}" min="${s.min}" max="${s.max}" step="${s.step}"></label>`,
-            ).join('')}</div>
-            <div><label class="choice"><span>Graphics</span><select data-key="quality">${QUALITIES.map((q) => `<option value="${q}">${q[0].toUpperCase()}${q.slice(1)}</option>`).join('')}</select></label>${SWITCHES.map(
-              (s) => `<label class="switch"><span>${s.label}<small>${s.hint}</small></span><input type="checkbox" role="switch" data-key="${s.key}"></label>`,
-            ).join('')}</div>
+            <div><h3>Sound</h3>${SOUND.map(slider).join('')}</div>
+            <div><h3>Display</h3>
+              <label class="choice"><span>Graphics</span><select data-key="quality">${QUALITIES.map((q) => `<option value="${q}">${q[0].toUpperCase()}${q.slice(1)}</option>`).join('')}</select></label>${toggle(CALM)}</div>
+            <div data-for="analog"><h3>Steering</h3>${FEEL.map(slider).join('')}</div>
+            <div data-for="touch"><h3>Touch controls</h3>${TOUCH.map(toggle).join('')}</div>
           </div>
           <p class="note" role="status"></p>
           <footer>
             <button type="button" data-do="reset">Back to track</button>
-            <button type="button" data-do="tuning">Tuning panel</button>
             <button type="button" data-do="quit">Leave race</button>
+            ${actions.tuning ? '<button type="button" data-do="tuning">Tuning panel</button>' : ''}
           </footer>
         </section>
       </div>`;
@@ -70,11 +83,11 @@ export class SettingsMenu {
     this.note = root.querySelector('.note')!;
     this.gear.addEventListener('click', () => this.toggle(true));
 
-    const on = (what: string, run: () => void) => root.querySelector(`[data-do="${what}"]`)!.addEventListener('click', run);
+    const on = (what: string, run: () => void) => root.querySelector(`[data-do="${what}"]`)?.addEventListener('click', run);
     on('close', () => this.toggle(false));
     on('reset', () => (this.actions.reset(), this.toggle(false)));
     on('quit', () => (this.toggle(false), this.actions.quit()));
-    on('tuning', () => (this.actions.tuning(), this.toggle(false)));
+    on('tuning', () => (this.actions.tuning?.(), this.toggle(false)));
 
     for (const s of SLIDERS) {
       const input = this.field(s.key);
@@ -125,9 +138,11 @@ export class SettingsMenu {
     for (const s of SLIDERS) {
       const input = this.field(s.key);
       input.value = String(v[s.key]);
+      input.style.setProperty('--at', `${((v[s.key] - s.min) / (s.max - s.min)) * 100}%`);
       input.parentElement!.querySelector('output')!.textContent = s.show(v[s.key]);
     }
     for (const s of SWITCHES) this.field(s.key).checked = v[s.key];
+    this.sheet.classList.toggle('tilting', v.tilt);
     this.sheet.querySelector<HTMLSelectElement>('select')!.value = v.quality;
   }
 }

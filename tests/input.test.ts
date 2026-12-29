@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { KeyboardInput } from '../src/input/keyboard';
 import { rollAngle } from '../src/input/tilt';
 import { Presses, withDeadZone } from '../src/input/types';
 
@@ -39,8 +40,35 @@ describe('sticks and buttons', () => {
 
   it('delivers a quick tap exactly once', () => {
     const p = new Presses();
-    p.press('boost');
-    expect(p.take()).toEqual({ boost: true, item: false, hop: false });
-    expect(p.take()).toEqual({ boost: false, item: false, hop: false });
+    p.press('item');
+    expect(p.take()).toMatchObject({ item: true, hop: false });
+    expect(p.take()).toMatchObject({ item: false, hop: false });
+    p.press('back');
+    expect(p.take()).toMatchObject({ item: true, back: true });
+    expect(p.take()).toMatchObject({ item: false, back: false });
+  });
+});
+
+describe('item keys', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const press = (...codes: string[]) => {
+    const page = new EventTarget();
+    vi.stubGlobal('window', page);
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('HTMLInputElement', class {});
+    const keyboard = new KeyboardInput({}, () => true, () => {});
+    for (const code of codes) page.dispatchEvent(Object.assign(new Event('keydown'), { code }));
+    return keyboard;
+  };
+
+  it('fires ahead with E and behind with X, once a press', () => {
+    expect(press('KeyE').read()).toMatchObject({ item: true, back: false, swap: false });
+    const keyboard = press('KeyX');
+    expect(keyboard.read()).toMatchObject({ item: true, back: true, swap: false });
+    expect(keyboard.read()).toMatchObject({ item: false, back: false });
+  });
+
+  it('swaps with Z without firing', () => {
+    expect(press('KeyZ').read()).toMatchObject({ item: false, swap: true });
   });
 });

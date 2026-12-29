@@ -13,17 +13,16 @@ export const palette = {
   leafLight: '#a3b84c',
   white: '#fbf4e8',
   metal: '#cfd2d2',
-  rubber: '#3a322e',
+  rubber: '#24212a',
+  /** Cages and trim, and bare machined parts. */
+  carbon: '#23222c',
+  steel: '#747889',
+  thrust: '#ff4fc3',
   dark: '#4a403b',
   cyan: '#4ff0ea',
   coral: '#ff6f59',
   gold: '#ffb400',
   grass: '#8fae4a',
-  skyTop: '#2a8fdc',
-  skyHorizon: '#ffe0b4',
-  /** What distance fades to. */
-  haze: '#b7d2e2',
-  sun: '#ffd29a',
   waterShallow: '#4fdccb',
   waterDeep: '#0f86a8',
 } as const;

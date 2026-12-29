@@ -8,16 +8,17 @@
     <title>Tidebreak Rally</title>
     <link rel="stylesheet" href="/src/ui/style.css" />
     <style>
-      #loading { position: fixed; inset: 0; z-index: 25; display: grid; place-content: center; justify-items: center; gap: 18px; background: linear-gradient(#8fd0dc 0 46%, #35b5b8 46% 56%, #efc583 56%); color: #4a2f1d; font: 700 18px/1.3 ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif; text-align: center; transition: opacity 0.25s; }
+      #loading { position: fixed; inset: 0; z-index: 25; display: grid; place-content: center; justify-items: center; gap: 22px; background: radial-gradient(ellipse 70% 42% at 50% 62%, #ff8a4c 0, #c8456f 38%, transparent 78%), linear-gradient(#17123a, #5b2d72 58%, #1b1430 62%, #0d0a1c); color: #f6f3ff; font: 700 16px/1.3 system-ui, sans-serif; text-align: center; transition: opacity 0.25s; }
       #loading[hidden] { display: grid !important; opacity: 0; pointer-events: none; }
-      #loading b { font-size: clamp(38px, 9vmin, 72px); font-weight: 800; line-height: 1; color: #fffaf0; text-shadow: 0 4px 0 #d9432c; }
-      #loading i { width: min(340px, 70vw); height: 18px; border-radius: 99px; overflow: hidden; background: rgb(74 47 29 / 0.3); }
-      #loading u { display: block; height: 100%; border-radius: 99px; background: #ff6a50; transform: scaleX(0.03); transform-origin: left; transition: transform 0.25s; }
+      #loading svg { width: min(560px, 80vw, 130vh); }
+      #loading i { width: min(360px, 70vw); height: 10px; overflow: hidden; background: rgb(255 255 255 / 0.18); transform: skewX(-24deg); }
+      #loading u { display: block; height: 100%; background: linear-gradient(90deg, #ff6a3c, #ffb347); transform: scaleX(0.03); transform-origin: left; transition: transform 0.25s; }
       #loading span { min-height: 1.3em; }
+      #loading ol { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: min(460px, 86vw); margin: 0; padding: 0; list-style: none; text-align: left; font-size: 15px; }
     </style>
   </head>
   <body>
-    <div id="loading"><b>Tidebreak Rally</b><i><u></u></i><span role="status">Loading</span></div>
+    <div id="loading"><svg class="logo" viewBox="-42 -16 690 252" role="img" aria-label="Tidebreak Rally"><defs><linearGradient id="hot" x2="0" y2="1"><stop stop-color="#ffb347"/><stop offset=".55" stop-color="#ff6a3c"/><stop offset="1" stop-color="#e8325a"/></linearGradient><linearGradient id="steel" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#e6e4f5"/><stop offset="1" stop-color="#a9a4cf"/></linearGradient><g id="words" fill-rule="evenodd"><g id="w1"><path transform="translate(0 0) scale(1)" d="M0 0H64V22H43V100H21V22H0Z"/><path transform="translate(72 0) scale(1)" d="M0 0H22V100H0Z"/><path transform="translate(102 0) scale(1)" d="M0 0H46L64 18V82L46 100H0ZM22 22V78H36L42 72V28L36 22Z"/><path transform="translate(174 0) scale(1)" d="M0 0H58V22H22V39H50V60H22V78H58V100H0Z"/><path transform="translate(240 0) scale(1)" d="M0 0H48L62 14V38L54 49L64 60V86L50 100H0ZM22 20V40H40V20ZM22 59V80H42V59Z"/><path transform="translate(312 0) scale(1)" d="M0 0H48L64 16V48L52 60L66 100H42L31 64H22V100H0ZM22 21V44H38L42 40V25L38 21Z"/><path transform="translate(386 0) scale(1)" d="M0 0H58V22H22V39H50V60H22V78H58V100H0Z"/><path transform="translate(452 0) scale(1)" d="M22 0H48L70 100H46L43 82H27L24 100H0ZM31 62H39L35 36Z"/><path transform="translate(526 0) scale(1)" d="M0 0H22V38L42 0H66L42 46L68 100H43L25 62L22 67V100H0Z"/></g><g id="w2"><path transform="translate(118 112) scale(1.0)" d="M0 0H48L64 16V48L52 60L66 100H42L31 64H22V100H0ZM22 21V44H38L42 40V25L38 21Z"/><path transform="translate(192 112) scale(1.0)" d="M22 0H48L70 100H46L43 82H27L24 100H0ZM31 62H39L35 36Z"/><path transform="translate(266 112) scale(1.0)" d="M0 0H22V78H56V100H0Z"/><path transform="translate(326 112) scale(1.0)" d="M0 0H22V78H56V100H0Z"/><path transform="translate(386 112) scale(1.0)" d="M0 0H24L35 34L46 0H70L46 62V100H24V62Z"/></g></g></defs><g transform="skewX(-12) translate(20)"><use href="#words" y="9" fill="#120f24" stroke="#120f24" stroke-width="26" stroke-linejoin="miter"/><use href="#w1" fill="url(#hot)"/><use href="#w2" fill="url(#steel)"/><path d="M-20 116L96 110L96 121Z M470 160L632 151L470 172Z" fill="#2ee6f0"/></g></svg><i><u></u></i><ol hidden></ol><span role="status">Loading</span></div>
     <canvas id="view"></canvas>
     <div id="hud"></div>
     <div id="touch"></div>

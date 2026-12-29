@@ -1,7 +1,7 @@
 import { CatmullRomCurve3, Vector3 } from 'three';
 import { clamp, lerp } from '../core/math';
 
-export type Surface = 'packed' | 'deep' | 'wet' | 'metal' | 'water';
+export type Surface = 'packed' | 'deep' | 'wet' | 'metal' | 'water' | 'asphalt';
 
 /** One control point of a road. */
 export interface Node {
@@ -19,6 +19,10 @@ export interface SectionStyle {
   walls?: boolean;
   /** Stands on legs over low ground instead of resting on it. */
   pier?: boolean;
+  /** Level of the ground under a pier. The sea bed unless given. */
+  floor?: number;
+  /** Rock or concrete overhead: `arches` with gaps to the sky, or `sealed` and dark. */
+  roof?: 'arches' | 'sealed';
 }
 
 export interface Gap {
@@ -62,6 +66,9 @@ export class Ribbon {
   readonly gap: Uint8Array;
   readonly walls: Uint8Array;
   readonly pier: Uint8Array;
+  /** 0 open sky, 1 arches, 2 sealed. */
+  readonly roof: Uint8Array;
+  private under: Float32Array;
   readonly section: string[] = [];
   readonly surface: Surface[] = [];
   readonly gaps: { ramp: number; from: number; to: number }[] = [];
@@ -80,6 +87,8 @@ export class Ribbon {
     this.gap = new Uint8Array(n);
     this.walls = new Uint8Array(n);
     this.pier = new Uint8Array(n);
+    this.roof = new Uint8Array(n);
+    this.under = make();
 
     for (let i = 0; i < n; i++) {
       const u = i / spans;
@@ -99,6 +108,8 @@ export class Ribbon {
       this.surface.push(style.surface);
       this.walls[i] = style.walls ? 1 : 0;
       this.pier[i] = style.pier ? 1 : 0;
+      this.roof[i] = style.roof === 'sealed' ? 2 : style.roof ? 1 : 0;
+      this.under[i] = style.floor ?? -4;
     }
     // Straight lines between control heights, rounded off into smooth crests and dips.
     for (let k = 0; k < 5; k++) this.blur(this.y, 5);
@@ -133,7 +144,7 @@ export class Ribbon {
       const b = this.gap[this.wrap(i + 1)] ? i : this.wrap(i + 1);
       const run = (((b - a + n) % n) || 1) * this.step;
       this.slope[i] = (this.y[b] - this.y[a]) / run;
-      this.floor[i] = this.pier[i] ? -4 : this.gap[i] ? this.y[i] - 7 : this.y[i];
+      this.floor[i] = this.pier[i] ? this.under[i] : this.gap[i] ? this.y[i] - 7 : this.y[i];
     }
     this.blur(this.floor, 3);
     for (let i = 0; i < n; i++) this.floor[i] = Math.min(this.floor[i], this.y[i]);

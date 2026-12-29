@@ -10,8 +10,20 @@ import { Music } from './music';
 /** Loop volume and brightness of tyres on each surface. */
 const ROLL = {
   packed: { volume: 0.16, tone: 520 }, deep: { volume: 0.26, tone: 300 }, wet: { volume: 0.2, tone: 900 },
-  metal: { volume: 0.2, tone: 1700 }, water: { volume: 0.34, tone: 1200 },
+  metal: { volume: 0.2, tone: 1700 }, water: { volume: 0.34, tone: 1200 }, asphalt: { volume: 0.13, tone: 1000 },
 };
+
+/** The first instant of a hit: a snap of noise at `snap` Hz, and for hard things a short ring at `ring` Hz. */
+const CRACK = {
+  disc: { snap: 5200, ring: 2900 }, drone: { snap: 3800, ring: 1700 }, mine: { snap: 2300, ring: 0 },
+  emp: { snap: 6500, ring: 0 }, decoy: { snap: 4600, ring: 0 }, body: { snap: 3000, ring: 1250 }, wall: { snap: 2500, ring: 0 },
+};
+/** Seconds the weight of a hit trails its crack, so both are heard. */
+const WEIGHT_LAG = 0.025;
+/** Cracks closer together than this (s) blur into noise, so only a louder one gets through. */
+const CRACK_GAP = 0.06;
+/** Thumps closer together than this (s) share one level instead of adding up past full volume. */
+const THUMP_GAP = 0.08;
 
 interface Motor {
   low: OscillatorNode;
@@ -35,9 +47,13 @@ export class Sound {
   private jet!: { gain: GainNode };
   private cave!: GainNode;
   private sinceBeep = 0;
+  private lastCrack = { at: -1, volume: 0 };
+  private lastThump = { at: -1, volume: 0 };
   private wanted: 'menu' | 'race' | null = null;
-  private seen = { landings: 0, hops: 0, tricks: 0, boosts: 0, bumps: 0, level: 0, wet: false };
+  private seen = { landings: 0, hops: 0, boosts: 0, bumps: 0, level: 0, wet: false };
   muted = false;
+  /** Muted by the page the game is shown in. */
+  private silenced = false;
 
   constructor(private settings: SettingsStore) {
     settings.onChange(() => this.applyVolumes());
@@ -86,7 +102,6 @@ export class Sound {
     this.roll = this.loop('bandpass', 500, 0.6);
     this.skid = this.loop('bandpass', 2300, 3);
     this.jet = this.loop('lowpass', 1500, 0.8);
-    for (let i = 0; i < 6; i++) this.motors.push(this.motor());
     this.band = new Music(ctx, this.music, this.noise);
     this.applyVolumes();
     if (this.wanted) this.band.start(this.wanted === 'menu');
@@ -132,9 +147,14 @@ export class Sound {
     const { volumeMaster, volumeMusic, volumeEffects } = this.settings.values;
     const now = this.ctx.currentTime;
     // Squared, so the slider feels even to the ear.
-    this.master.gain.setTargetAtTime(this.muted ? 0 : volumeMaster ** 2, now, 0.03);
+    this.master.gain.setTargetAtTime(this.muted || this.silenced ? 0 : volumeMaster ** 2, now, 0.03);
     this.music.gain.setTargetAtTime(volumeMusic ** 2 * 0.8, now, 0.03);
     this.effects.gain.setTargetAtTime(volumeEffects ** 2, now, 0.03);
+  }
+
+  silence(on: boolean) {
+    this.silenced = on;
+    this.applyVolumes();
   }
 
   toggleMute() {
@@ -168,12 +188,12 @@ export class Sound {
     const now = this.ctx.currentTime;
     const to = (p: AudioParam, value: number, speed = 0.05) => p.setTargetAtTime(value, now, speed);
     race.racers.forEach((r, i) => {
-      const m = this.motors[i];
+      const m = (this.motors[i] ??= this.motor());
       const car = r.vehicle;
       const speed = clamp(Math.abs(car.forwardSpeed) / config.engine.maxSpeed, 0, 1.5);
       const load = car.throttle * (car.stunLeft > 0 ? 0 : 1);
       // An electric whine that climbs with speed; lifting off or flying lets it sing higher.
-      const pitch = 62 + speed * 170 + load * 14 + (car.groundedWheels === 0 ? 38 : 0) + (car.boost.active ? 45 : 0);
+      const pitch = 62 + speed * 170 + load * 14 + (car.groundedWheels === 0 ? 38 : 0) + car.boost.power * 45;
       to(m.low.frequency, pitch * (1 + i * 0.013));
       to(m.high.frequency, pitch * 3.01);
       to(m.filter.frequency, 380 + speed * 1500 + load * 500);
@@ -190,13 +210,13 @@ export class Sound {
     const slide = clamp((Math.abs(v.slipAngle) - 0.12) / 0.5, 0, 1) * down * clamp(speed * 2, 0, 1);
     to(this.skid.gain.gain, slide * (v.surface === 'metal' ? 0.24 : 0.17));
     to(this.skid.filter.frequency, v.surface === 'metal' ? 3100 : 1500 + v.boost.level * 350);
-    to(this.jet.gain.gain, v.boost.active ? 0.42 : 0, 0.07);
+    to(this.jet.gain.gain, v.boost.power * 0.42, 0.07);
     to(this.cave.gain, indoors * 0.55, 0.2);
 
     this.sinceBeep += dt;
     if (warning && warning.urgency > 0.3 && this.sinceBeep > lerp(0.62, 0.1, warning.urgency)) {
       this.sinceBeep = 0;
-      this.tone(warning.item === 'drone' ? 980 : warning.item === 'emp' ? 560 : 740, 0.06, 'square', 0.09);
+      this.tone(warning.item === 'drone' ? 980 : warning.item === 'emp' ? 560 : warning.item === 'disc' ? 1240 : 740, 0.06, 'square', 0.09);
     }
   }
 
@@ -210,21 +230,23 @@ export class Sound {
       this.hiss(v.surface === 'metal' ? 1500 : 480, 0.2, 0.34 * hard);
     }
     if (v.hops !== s.hops) this.sweep(240, 520, 0.12, 'triangle', 0.24);
-    if (v.tricks !== s.tricks) [0, 4, 7, 12].forEach((n, i) => this.tone(660 * 2 ** (n / 12), 0.1, 'triangle', 0.16, i * 0.05));
     if (v.boosts !== s.boosts) {
       this.sweep(160, 900, 0.34, 'sawtooth', 0.17);
       this.hiss(2400, 0.4, 0.3);
     }
-    if (v.bumps !== s.bumps) this.thump(180, 0.12, 0.5);
+    if (v.bumps !== s.bumps) {
+      this.crack('wall', 0.4);
+      this.thump(180, 0.12, 0.5, 0, WEIGHT_LAG);
+    }
     if (wet && !s.wet) this.hiss(1100, 0.45, 0.42);
     const level = Math.floor(v.boost.stored + 0.001);
     if (level > s.level) this.tone([0, 520, 660, 880][level] ?? 880, 0.14, 'triangle', 0.24);
-    this.seen = { landings: v.landings, hops: v.hops, tricks: v.tricks, boosts: v.boosts, bumps: v.bumps, level, wet };
+    this.seen = { landings: v.landings, hops: v.hops, boosts: v.boosts, bumps: v.bumps, level, wet };
   }
 
   /** Forget the last race, so counters starting over make no noise. */
   forget(v: Vehicle) {
-    this.seen = { landings: v.landings, hops: v.hops, tricks: v.tricks, boosts: v.boosts, bumps: v.bumps, level: Math.floor(v.boost.stored), wet: false };
+    this.seen = { landings: v.landings, hops: v.hops, boosts: v.boosts, bumps: v.bumps, level: Math.floor(v.boost.stored), wet: false };
   }
 
   handle(e: RaceEvent, me: number, camera: PerspectiveCamera) {
@@ -247,16 +269,39 @@ export class Sound {
         if (e.item === 'emp') this.sweep(90, 700, 0.7, 'sawtooth', 0.2 * v, pan);
         if (e.item === 'decoy') [0, 3, 0, 6].forEach((n, i) => this.tone(900 * 2 ** (n / 12), 0.05, 'square', 0.1 * v, i * 0.05, pan));
         if (e.item === 'mine') this.sweep(500, 180, 0.2, 'sine', 0.3 * v, pan);
+        if (e.item === 'disc') {
+          this.sweep(420, 1500, 0.16, 'triangle', 0.26 * v, pan);
+          this.hiss(4200, 0.35, 0.28 * v, pan);
+        }
         if (e.item === 'drone') this.sweep(220, 640, 0.5, 'square', 0.1 * v, pan);
         break;
       case 'pulse': this.sweep(1400, 60, 0.6, 'sawtooth', 0.32 * v, pan); this.hiss(3000, 0.5, 0.3 * v, pan); break;
       case 'bounce': this.sweep(320, 200, 0.1, 'sine', 0.22 * v, pan); break;
       case 'dive': this.sweep(1500, 420, 0.75, 'square', 0.13 * (mine ? 1 : v), pan); break;
-      case 'blast': this.thump(90, 0.4, 0.95 * v, pan); this.hiss(700, 0.55, 0.6 * v, pan); break;
-      case 'hit': this.sweep(700, 110, 0.5, 'sawtooth', 0.22 * v, pan); break;
+      case 'blast':
+        this.crack(e.item === 'drone' ? 'drone' : 'mine', 0.7 * v, pan);
+        this.thump(90, 0.4, 0.95 * v, pan, WEIGHT_LAG);
+        this.hiss(700, 0.55, 0.6 * v, pan, WEIGHT_LAG);
+        break;
+      case 'hit':
+        if (e.item && e.item !== 'none' && e.item !== 'shield') this.crack(e.item, 0.7 * v, pan);
+        this.sweep(700, 110, 0.5, 'sawtooth', 0.22 * v, pan, WEIGHT_LAG);
+        if (e.item !== 'emp') {
+          this.thump(70, 0.35, 0.8 * v, pan, WEIGHT_LAG);
+          this.hiss(1900, 0.3, 0.4 * v, pan, WEIGHT_LAG);
+        }
+        break;
+      case 'clash': this.thump(240, 0.2, 0.5 * v, pan); [0, 7, 12].forEach((n, i) => this.tone(980 * 2 ** (n / 12), 0.16, 'triangle', 0.17 * v, i * 0.04, pan)); break;
       case 'block': [0, 7].forEach((n) => this.tone(1200 * 2 ** (n / 12), 0.3, 'sine', 0.2 * v, 0, pan)); break;
       case 'pop': this.sweep(1200, 300, 0.22, 'square', 0.1 * v, pan); break;
-      case 'bump': this.thump(150, 0.11, clamp((e.n ?? 5) / 14, 0.15, 0.6) * v, pan); break;
+      case 'bump': {
+        const force = e.n ?? 5;
+        const hard = clamp(force / 14, 0.15, 0.6) * v;
+        // Nudges in a pack stay a soft thud.
+        if (force >= 6) this.crack('body', 0.5 * Math.min(force / 14, 1) * v, pan);
+        this.thump(150, 0.11, hard, pan, WEIGHT_LAG);
+        break;
+      }
     }
   }
 
@@ -272,12 +317,12 @@ export class Sound {
     return { near: 1 / (1 + (d / 16) ** 2), pan: clamp(((dx * right[0] + dz * right[2]) / Math.max(d, 6)) * 0.8, -1, 1) };
   }
 
-  private send(source: AudioScheduledSourceNode, node: AudioNode, volume: number, length: number, delay: number, pan: number) {
+  private send(source: AudioScheduledSourceNode, node: AudioNode, volume: number, length: number, delay: number, pan: number, attack = 0.008) {
     const ctx = this.ctx!;
     const t = ctx.currentTime + delay;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(Math.max(volume, 0.0002), t + 0.008);
+    g.gain.exponentialRampToValueAtTime(Math.max(volume, 0.0002), t + attack);
     g.gain.exponentialRampToValueAtTime(0.0002, t + length);
     const p = ctx.createStereoPanner();
     p.pan.value = pan;
@@ -294,30 +339,59 @@ export class Sound {
     this.send(o, o, volume, length, delay, pan);
   }
 
-  private sweep(from: number, to: number, length: number, type: OscillatorType, volume: number, pan = 0) {
+  private sweep(from: number, to: number, length: number, type: OscillatorType, volume: number, pan = 0, delay = 0) {
     if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator();
     o.type = type;
-    o.frequency.setValueAtTime(from, this.ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(to, this.ctx.currentTime + length);
-    this.send(o, o, volume, length, 0, pan);
+    o.frequency.setValueAtTime(from, t);
+    o.frequency.exponentialRampToValueAtTime(to, t + length);
+    this.send(o, o, volume, length, delay, pan);
   }
 
-  private thump(frequency: number, length: number, volume: number, pan = 0) {
-    this.sweep(frequency, frequency * 0.35, length, 'sine', volume, pan);
-  }
-
-  private hiss(frequency: number, length: number, volume: number, pan = 0) {
+  private thump(frequency: number, length: number, volume: number, pan = 0, delay = 0) {
     if (!this.ctx) return;
+    const at = this.ctx.currentTime + delay;
+    const playing = at - this.lastThump.at < THUMP_GAP ? this.lastThump.volume : 0;
+    if (volume <= playing) return;
+    this.lastThump = { at, volume };
+    // Only what a harder hit adds, so the sum is as loud as the hardest one alone.
+    this.sweep(frequency, frequency * 0.35, length, 'sine', volume - playing, pan, delay);
+  }
+
+  /** Short and bright, on the very frame of the hit. It is over before the thump is at full weight. */
+  private crack(what: keyof typeof CRACK, volume: number, pan = 0) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastCrack.at < CRACK_GAP && volume <= this.lastCrack.volume) return;
+    this.lastCrack = { at: now, volume };
+    const { snap, ring } = CRACK[what];
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.value = snap;
+    src.connect(f);
+    this.send(src, f, volume, 0.04, 0, pan, 0.001);
+    if (!ring) return;
+    const o = this.ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.value = ring;
+    this.send(o, o, volume * 0.35, 0.09, 0, pan, 0.001);
+  }
+
+  private hiss(frequency: number, length: number, volume: number, pan = 0, delay = 0) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;
     src.loop = true;
     const f = this.ctx.createBiquadFilter();
     f.type = 'bandpass';
     f.Q.value = 0.6;
-    f.frequency.setValueAtTime(frequency, this.ctx.currentTime);
-    f.frequency.exponentialRampToValueAtTime(Math.max(80, frequency * 0.45), this.ctx.currentTime + length);
+    f.frequency.setValueAtTime(frequency, t);
+    f.frequency.exponentialRampToValueAtTime(Math.max(80, frequency * 0.45), t + length);
     src.connect(f);
-    this.send(src, f, volume, length, 0, pan);
+    this.send(src, f, volume, length, delay, pan);
   }
 }

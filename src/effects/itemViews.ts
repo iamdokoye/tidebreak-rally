@@ -1,17 +1,18 @@
 import {
-  BufferGeometry, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, RingGeometry, ShaderMaterial,
+  BoxGeometry, BufferGeometry, Color, ConeGeometry, CylinderGeometry, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, RingGeometry, ShaderMaterial,
   SphereGeometry, TorusGeometry,
 } from 'three';
-import { config } from '../config';
+import { CarriedItems } from './carried';
 import { DRONE, EMP, MINE, type Thing } from '../race/items';
+import { config } from '../config';
 import type { Racer } from '../race/race';
-import { solidBuggy } from '../render/buggy';
+import { solidBuggy, type BuggyView } from '../render/buggy';
 import { merge, paint } from '../render/geometry';
 import { glows, lamp, toy } from '../render/materials';
 import { palette } from '../render/palette';
 import * as props from '../render/props';
 import { additive } from '../render/scenery';
-import type { CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 
 /** Reusable models for one kind of thing, all built before the race starts. */
 class Pool<T extends { group: Group }> {
@@ -111,13 +112,15 @@ export class ItemViews {
   private emps: Pool<{ group: Group; wall: Mesh<BufferGeometry, ShaderMaterial>; charge: Mesh }>;
   private mines: Pool<{ group: Group; ball: Group; light: Mesh<BufferGeometry, MeshBasicMaterial>; ring: Mesh<BufferGeometry, MeshBasicMaterial> }>;
   private drones: Pool<{ group: Group; craft: Group; mark: Mesh<BufferGeometry, MeshBasicMaterial> }>;
+  private discs: Pool<{ group: Group; plate: Group }>;
+  private carried: CarriedItems;
   private decoys: { group: Group; material: ShaderMaterial }[];
   private shields: Mesh<SphereGeometry, ShaderMaterial>[];
 
-  constructor(private racers: Racer[], private track: CoralRun) {
+  constructor(private racers: Racer[], private track: Track) {
     this.emps = new Pool(this.group, 5, () => {
       const group = new Group();
-      const wall = glows(new Mesh<BufferGeometry, ShaderMaterial>(new CylinderGeometry(1, 1, 2.4, 72, 1, true).translate(0, 0.7, 0), rippleMaterial()));
+      const wall = glows(new Mesh<BufferGeometry, ShaderMaterial>(new CylinderGeometry(1, 1, 1.6, 72, 1, true).translate(0, 0.3, 0), rippleMaterial()));
       const charge = glowing(new TorusGeometry(1, 0.05, 6, 48).rotateX(Math.PI / 2), palette.cyan);
       group.add(wall, charge);
       return { group, wall, charge };
@@ -146,6 +149,19 @@ export class ItemViews {
       group.add(craft, mark);
       return { group, craft, mark };
     });
+    this.discs = new Pool(this.group, 12, () => {
+      const group = new Group();
+      const plate = new Group();
+      const body = new Mesh(merge([paint(new CylinderGeometry(0.62, 0.74, 0.16, 28), palette.white), paint(new CylinderGeometry(0.26, 0.4, 0.16, 20).translate(0, 0.14, 0), '#2d6f7c')]), toy({ roughness: 0.35 }));
+      body.castShadow = true;
+      plate.add(body, glows(new Mesh(new TorusGeometry(0.74, 0.085, 8, 32).rotateX(Math.PI / 2), lamp(palette.coral, 2))));
+      plate.add(glows(new Mesh(new BoxGeometry(0.9, 0.05, 0.12).translate(0, 0.24, 0), lamp(palette.coral, 1.6))));
+      plate.scale.setScalar(1.25);
+      group.add(plate);
+      return { group, plate };
+    });
+    this.carried = new CarriedItems(racers.length);
+    this.group.add(this.carried.group);
     this.decoys = racers.map((r) => {
       const group = new Group();
       const material = hologram();
@@ -164,11 +180,13 @@ export class ItemViews {
     });
   }
 
-  update(things: Thing[], time: number, reduced: boolean) {
+  update(things: Thing[], time: number, reduced: boolean, buggies: BuggyView[]) {
+    this.carried.update(this.racers, buggies, time);
     const ids = new Set(things.map((t) => t.id));
     this.emps.keep(ids);
     this.mines.keep(ids);
     this.drones.keep(ids);
+    this.discs.keep(ids);
     this.decoys.forEach((d) => (d.group.visible = false));
     const flash = (rate: number) => (reduced ? 0.8 : 0.35 + 0.65 * Math.max(0, Math.sin(time * rate)));
     for (const t of things) {
@@ -209,6 +227,11 @@ export class ItemViews {
           v.mark.scale.setScalar(1 + left * 0.8);
           v.mark.rotation.y = time * 3;
         }
+      } else if (t.kind === 'disc') {
+        const v = this.discs.show(t.id);
+        if (!v) continue;
+        v.group.position.set(t.x, t.y, t.z);
+        v.plate.rotation.set(Math.sin(t.age * 9) * 0.07, t.age * 22, 0);
       } else {
         const v = this.decoys[t.owner];
         v.group.visible = true;

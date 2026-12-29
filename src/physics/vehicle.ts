@@ -2,7 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { config, dimensions } from '../config';
 import { approach, clamp, damp, lerp } from '../core/math';
 import type { DriveInput } from '../input/types';
-import type { CoralRun, GroundHit } from '../track/coralRun';
+import type { Track, GroundHit } from '../track/track';
 import type { Surface } from '../track/ribbon';
 import { Boost } from './boost';
 
@@ -32,12 +32,36 @@ export interface Stats {
   handling: number;
   /** How hard it is to shove. */
   weight: number;
+  /** Side grip when not drifting. */
+  grip: number;
+  /** How fast drifting fills the tank. */
+  charge: number;
+  /** Widest drift angle. */
+  slide: number;
+  /** How long a full tank lasts. */
+  tank: number;
+  /** Extra top speed while boosting. */
+  thrust: number;
+  /** Tank gained in the air, and on landing a real jump, 0 for none. */
+  air: number;
+  land: number;
+  hop: number;
+  /** Shove given to others, and tank gained from it, 0 for none. */
+  ram: number;
+  ramCharge: number;
+  /** Share of the speed lost on sand and water that it keeps, 0 to 1. */
+  rough: number;
+  /** The same for grip lost on wet and soft ground. */
+  wet: number;
 }
 
-export const STANDARD: Stats = { speed: 1, accel: 1, handling: 1, weight: 1 };
+export const STANDARD: Stats = {
+  speed: 1, accel: 1, handling: 1, weight: 1, grip: 1, charge: 1, slide: 1, tank: 1, thrust: 1,
+  air: 1, land: 0, hop: 1, ram: 1, ramCharge: 0, rough: 0, wet: 0,
+};
 
 /** What a hit is doing to the buggy. */
-export const STUN = { none: 0, spin: 1, emp: 2 } as const;
+export const STUN = { none: 0, spin: 1, emp: 2, launch: 3, shove: 4 } as const;
 
 const newPose = (): Pose => ({ position: new Vector3(), rotation: new Quaternion(), compression: [0, 0, 0, 0], spin: [0, 0, 0, 0], wheelAngle: 0 });
 
@@ -59,6 +83,7 @@ const surfaceEffect = (surface: Surface): [speed: number, grip: number] => {
     case 'deep': return [s.deepSpeed, s.deepGrip];
     case 'wet': return [s.wetSpeed, s.wetGrip];
     case 'water': return [s.waterSpeed, s.waterGrip];
+    case 'asphalt': return [s.asphaltSpeed, s.asphaltGrip];
     case 'metal': return [s.metalSpeed, s.metalGrip];
     default: return [1, 1];
   }
@@ -92,12 +117,13 @@ export class Vehicle {
   private driftSet = false;
   forwardSpeed = 0;
   sideSpeed = 0;
+  /** What engine, boost and brakes are doing to the speed now (m/s2). It builds up and dies away, never jumps. */
+  pull = 0;
   groundedWheels = 0;
   airTime = 0;
   lastAirTime = 0;
-  /** Seconds left of an air trick. */
-  trickLeft = 0;
-  private trickDone = false;
+  /** In the air because of the hop button. */
+  hopped = false;
   throttle = 0;
   braking = false;
   surface: Surface = 'packed';
@@ -108,9 +134,10 @@ export class Vehicle {
   // Counters, so effects, sound and camera can react to one-off moments.
   resets = 0;
   landings = 0;
+  /** Seconds until a hit earns boost again. Only whoever runs the race settles hits, so it is never sent. */
+  private hitRest = 0;
   landingSpeed = 0;
   hops = 0;
-  tricks = 0;
   boosts = 0;
   bumps = 0;
 
@@ -136,7 +163,7 @@ export class Vehicle {
   private speedFactor = 1;
   private gripFactor = 1;
 
-  constructor(private track: CoralRun, public stats: Stats = STANDARD) {
+  constructor(private track: Track, public stats: Stats = STANDARD) {
     const { wheelX, wheelZ } = dimensions;
     this.wheels = [[-wheelX, -wheelZ], [wheelX, -wheelZ], [-wheelX, wheelZ], [wheelX, wheelZ]].map(([x, z]) => ({
       mount: new Vector3(x, dimensions.mountY, z),
@@ -158,6 +185,11 @@ export class Vehicle {
     return Math.hypot(this.forwardSpeed, this.sideSpeed);
   }
 
+  /** Hops float a little. */
+  private get gravity() {
+    return config.air.gravity * (this.hopped ? config.hop.gravity : 1);
+  }
+
   get rideHeight() {
     return dimensions.wheelRadius + config.suspension.restLength - dimensions.mountY;
   }
@@ -173,11 +205,11 @@ export class Vehicle {
     this.velocity.set(0, 0, 0);
     this.angular.set(0, 0, 0);
     this.steer = this.driftAmount = this.driftDirection = 0;
-    this.forwardSpeed = this.sideSpeed = this.airTime = this.lostTime = this.trickLeft = 0;
-    this.drifting = this.driftSet = this.trickDone = false;
+    this.forwardSpeed = this.sideSpeed = this.airTime = this.lostTime = 0;
+    this.drifting = this.driftSet = this.hopped = false;
     this.stun = STUN.none;
-    this.stunLeft = 0;
-    this.boost.timeLeft = 0;
+    this.stunLeft = this.pull = 0;
+    this.boost.cut();
     this.drawOffset.set(0, 0, 0);
     this.s = this.safeS = spot.s;
     this.resets++;
@@ -191,13 +223,14 @@ export class Vehicle {
     this.immuneLeft = config.race.immuneTime;
   }
 
-  /** Returns whether it took effect. */
-  takeHit(kind: number, seconds: number): boolean {
+  /** `push` is the change in speed; heavier buggies move less. Returns whether it took effect. */
+  takeHit(kind: number, seconds: number, push?: { x: number; y: number; z: number }): boolean {
     if (this.immuneLeft > 0) return false;
+    if (push) this.velocity.addScaledVector(this.a.set(push.x, push.y, push.z), 1 / this.stats.weight);
     this.stun = kind;
     this.stunLeft = seconds;
     this.immuneLeft = seconds + config.race.immuneTime;
-    this.boost.timeLeft = 0;
+    this.boost.cut();
     this.endDrift();
     return true;
   }
@@ -210,18 +243,18 @@ export class Vehicle {
   step(raw: DriveInput, dt: number) {
     copyPose(this.previous, this.current);
     const stunned = this.stunLeft > 0;
-    const input = stunned ? { ...raw, throttle: 0, steer: this.stun === STUN.spin ? 0 : raw.steer * 0.5, drift: false, boost: false, hop: false } : raw;
+    const input = stunned ? { ...raw, throttle: 0, steer: this.stun === STUN.emp ? raw.steer * 0.5 : 0, drift: false, boost: false, hop: false } : raw;
     this.stunLeft = Math.max(0, this.stunLeft - dt);
     if (this.stunLeft === 0) this.stun = STUN.none;
     this.immuneLeft = Math.max(0, this.immuneLeft - dt);
+    this.hitRest = Math.max(0, this.hitRest - dt);
 
     this.throttle = input.throttle;
     const rate = input.steer === 0 ? config.steering.inputReturn : config.steering.inputRise;
     this.steer = approach(this.steer, input.steer, rate * dt);
 
     this.updateBasis();
-    if (input.boost && this.boost.use()) this.boosts++;
-    this.boost.step(dt);
+    if (this.boost.step(input.boost, dt, this.stats.tank)) this.boosts++;
     this.touchPads();
     this.updateDrift(input, dt);
     if (input.hop) this.hop();
@@ -230,15 +263,20 @@ export class Vehicle {
     const falling = wasFlying ? -this.velocity.y : 0;
     this.suspend(dt);
     if (this.groundedWheels > 0 && wasFlying) this.land(falling);
-    this.velocity.y -= config.air.gravity * dt;
+    this.velocity.y -= this.gravity * dt;
     if (this.groundedWheels > 0) this.drive(input, dt);
     else this.fly(dt);
-    if (stunned && this.stun === STUN.spin && this.groundedWheels > 0) this.velocity.multiplyScalar(Math.exp(-1.1 * dt));
+    if (this.tumbling && this.stun !== STUN.shove && this.groundedWheels > 0) this.velocity.multiplyScalar(Math.exp(-1.1 * dt));
     this.integrate(dt);
     this.collideBody();
     this.collideSolids();
     this.animateWheels(dt);
     this.recover(dt);
+  }
+
+  /** Knocked about, so the tyres have little hold. */
+  private get tumbling() {
+    return this.stunLeft > 0 && this.stun !== STUN.emp;
   }
 
   private updateBasis() {
@@ -274,23 +312,25 @@ export class Vehicle {
 
   private hop() {
     if (this.groundedWheels > 1) {
-      this.velocity.y += config.hop.strength;
+      this.velocity.y += config.hop.strength * this.stats.hop;
+      this.hopped = true;
       this.hops++;
-    } else if (this.airTime > 0.1 && this.trickLeft === 0 && !this.trickDone) {
-      this.trickLeft = config.hop.trickTime;
     }
+  }
+
+  /** Rests between hits, so grinding along someone is no way to fill up. */
+  earnFromHit() {
+    if (this.hitRest > 0) return;
+    this.hitRest = 1.5;
+    this.boost.add(this.stats.ramCharge);
   }
 
   private land(falling: number) {
     this.landings++;
     this.landingSpeed = Math.max(0, falling);
-    // Touching down mid-trick earns nothing.
-    if (this.trickDone && this.up.y > 0.6) {
-      this.boost.add(config.hop.trickReward);
-      this.tricks++;
-    }
-    this.trickDone = false;
-    this.trickLeft = 0;
+    this.hopped = false;
+    // Only a drop bigger than its own hop counts, so hopping on the spot earns nothing extra.
+    if (falling > config.hop.strength * this.stats.hop * 1.1) this.boost.add(this.stats.land);
   }
 
   private suspend(dt: number) {
@@ -324,8 +364,8 @@ export class Vehicle {
 
       this.groundedWheels++;
       const [speed, grip] = surfaceEffect(this.hit.surface);
-      this.speedFactor += speed;
-      this.gripFactor += grip;
+      this.speedFactor += lerp(speed, Math.max(speed, 1), this.stats.rough);
+      this.gripFactor += lerp(grip, Math.max(grip, 1), this.stats.wet);
       this.surface = this.hit.surface;
       wheel.normal.copy(this.hit.normal);
       wheel.contact.copy(mount).addScaledVector(this.up, -distance);
@@ -364,28 +404,28 @@ export class Vehicle {
     let vs = startSide;
 
     // Engine, brake, reverse, coast. The brake wins, so it works with auto-accelerate.
-    this.braking = false;
-    const boosting = this.boost.active && input.brake === 0;
+    const thrust = input.brake > 0 ? 0 : this.boost.power;
     const accel = engine.accel * stats.accel;
     // Boost pushes most of the way through soft ground.
-    const ground = boosting ? lerp(this.speedFactor, 1, 0.6) : this.speedFactor;
-    const topSpeed = engine.maxSpeed * stats.speed * ground * (boosting ? boost.speed : 1);
-    if (input.brake > 0 && vf > 0.5) {
-      this.braking = true;
-      vf = Math.max(0, vf - engine.brake * input.brake * traction * dt);
-    } else if (input.brake > 0) {
-      vf = Math.max(Math.min(vf, -engine.reverseSpeed), vf - accel * input.brake * traction * dt);
-    } else if (input.throttle > 0 || boosting) {
-      const power = vf < 0 ? engine.brake : accel + (boosting ? boost.accel : 0);
-      const headroom = vf < 0 ? 1 : Math.max(-1.2, 1 - (vf / topSpeed) ** 2);
-      vf += power * headroom * (boosting ? 1 : input.throttle) * traction * dt;
-    } else {
-      vf = approach(vf, 0, engine.coastDrag * traction * dt);
-    }
+    const ground = lerp(this.speedFactor, 1, 0.6 * thrust);
+    const topSpeed = engine.maxSpeed * stats.speed * ground * lerp(1, 1 + (boost.speed - 1) * stats.thrust, thrust);
+    const gas = Math.max(input.throttle, thrust);
+    this.braking = input.brake > 0 && vf > 0.5;
+    let want = -Math.sign(vf) * engine.coastDrag;
+    if (this.braking) want = -engine.brake * input.brake;
+    else if (input.brake > 0) want = -accel * input.brake * clamp((vf + engine.reverseSpeed) / 4, 0, 1);
+    else if (gas > 0) want = vf < 0 ? engine.brake * gas : (accel + boost.accel * thrust) * gas * Math.max(-1.2, 1 - (vf / topSpeed) ** 2);
+    this.pull = approach(this.pull, want, engine.response * dt);
+    const rolled = vf + this.pull * traction * dt;
+    // Slowing down ends at a standstill, not in the other direction.
+    const stops = vf * rolled < 0 && (this.braking || (gas === 0 && input.brake === 0));
+    vf = stops ? 0 : rolled;
+    if (stops) this.pull = 0;
 
     // Grip: bleed off sideways speed, and hand some of it back as forward speed.
     const before = Math.hypot(vf, vs);
-    vs *= Math.exp(-lerp(grip.lateral * this.gripFactor, drift.lateral, this.driftAmount) * traction * dt);
+    const hold = this.tumbling ? config.hits.slide : 1;
+    vs *= Math.exp(-lerp(grip.lateral * stats.grip * this.gripFactor, drift.lateral, this.driftAmount) * hold * traction * dt);
     const lost = before - Math.hypot(vf, vs);
     vf += Math.sign(vf) * lost * lerp(grip.speedKeep, drift.speedKeep, this.driftAmount);
 
@@ -401,7 +441,7 @@ export class Vehicle {
     const into = this.steer * this.driftDirection;
     let driftYaw = this.driftDirection * (drift.yawBase + into * (into > 0 ? drift.yawIn : drift.yawOut));
     const angle = Math.atan2(-vs * this.driftDirection, Math.max(vf, 0.1));
-    if (driftYaw * this.driftDirection > 0) driftYaw *= clamp(1 - (angle - drift.maxAngle) / 0.25, 0, 1); // ease off before it spins
+    if (driftYaw * this.driftDirection > 0) driftYaw *= clamp(1 - (angle - drift.maxAngle * stats.slide) / 0.25, 0, 1); // ease off before it spins
     const targetYaw = -lerp(normalYaw, driftYaw, this.driftAmount);
     const yaw = this.angular.dot(this.up);
     const sharpness = lerp(steering.sharpLow, steering.sharpHigh, speed01 * (1 - this.driftAmount)) * stats.handling;
@@ -439,7 +479,7 @@ export class Vehicle {
       const straightened = this.driftSet && grounded && angle < drift.cancelAngle;
       if (!input.drift || straightened || this.forwardSpeed < drift.minSpeed * 0.7) this.endDrift();
     }
-    if (this.drifting && grounded && this.driftSet) this.boost.fill(Math.abs(this.slipAngle) / drift.maxAngle, dt);
+    if (this.drifting && grounded && this.driftSet) this.boost.fill(Math.abs(this.slipAngle) / (drift.maxAngle * this.stats.slide), dt * this.stats.charge);
     this.driftAmount += ((this.drifting ? 1 : 0) - this.driftAmount) * damp(this.drifting ? drift.enterRate : drift.exitRate, dt);
     if (!this.drifting && this.driftAmount < 0.01) this.driftAmount = 0;
   }
@@ -451,11 +491,10 @@ export class Vehicle {
   private fly(dt: number) {
     const { air, boost } = config;
     this.airTime += dt;
-    if (this.airTime > boost.airFree && this.lostTime === 0) this.boost.add(boost.airFill * dt);
-    if (this.trickLeft > 0) {
-      this.trickLeft = Math.max(0, this.trickLeft - dt);
-      this.trickDone = this.trickLeft === 0;
-    }
+    this.pull = 0;
+    // Hopping on the flat must not be a way to fill the tank.
+    const free = boost.airFree + (this.hopped ? config.hop.airFree * this.stats.hop ** 2 : 0);
+    if (this.airTime > free && this.lostTime === 0 && this.stunLeft === 0) this.boost.add(boost.airFill * this.stats.air * dt);
     this.forwardSpeed = this.velocity.dot(this.forward);
     this.sideSpeed = this.velocity.dot(this.right);
     this.braking = false;
@@ -471,15 +510,17 @@ export class Vehicle {
     this.angular.addScaledVector(this.up, -yaw);
     this.angular.addScaledVector(this.b.crossVectors(this.up, targetUp), air.selfLevel * (1 + 3 * near) * dt);
     this.angular.multiplyScalar(Math.exp(-air.damping * (1 + 2 * near) * dt));
-    this.angular.addScaledVector(this.up, yaw + (-this.steer * air.yawControl - yaw) * damp(3, dt));
+    this.angular.addScaledVector(this.up, yaw + (-this.steer * (this.hopped ? config.hop.turn : air.yawControl) - yaw) * damp(this.hopped ? 8 : 3, dt));
 
+    // A hop keeps following the corner, so dodging does not throw the buggy off the road.
+    if (this.hopped) this.velocity.applyAxisAngle(UP, -this.steer * config.hop.turn * dt);
     this.velocity.x += this.right.x * this.steer * air.push * dt;
     this.velocity.z += this.right.z * this.steer * air.push * dt;
   }
 
   /** Seconds until the wheels reach the ground below. Leaves that ground in `this.hit`. */
   private timeToLanding() {
-    const { gravity } = config.air;
+    const { gravity } = this;
     const p = this.current.position;
     this.track.ground(p.x, p.y, p.z, this.hit);
     const drop = Math.max(0, p.y - this.hit.height - this.rideHeight);
@@ -580,10 +621,11 @@ export class Vehicle {
     return [
       p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, w.x, w.y, w.z,
       this.steer, +this.drifting, this.driftAmount, this.driftDirection, +this.driftSet, this.forwardSpeed, this.sideSpeed,
-      this.groundedWheels, this.airTime, this.trickLeft, +this.trickDone, this.boost.stored, this.boost.timeLeft,
+      this.groundedWheels, this.airTime, +this.hopped, this.boost.stored, this.boost.padLeft,
       this.stun, this.stunLeft, this.immuneLeft, this.lostTime, this.s, this.safeS,
-      this.resets, this.landings, this.landingSpeed, this.hops, this.tricks, this.boosts, this.bumps,
+      this.resets, this.landings, this.landingSpeed, this.hops, this.boosts, this.bumps,
       this.throttle, +this.braking, wheelAngle, ...compression, ...spin, SURFACES.indexOf(this.surface),
+      this.boost.ramp, +this.boost.burning, this.pull,
     ];
   }
 
@@ -595,21 +637,24 @@ export class Vehicle {
     this.angular.fromArray(n, 10);
     [
       this.steer, , this.driftAmount, this.driftDirection, , this.forwardSpeed, this.sideSpeed,
-      this.groundedWheels, this.airTime, this.trickLeft, , this.boost.stored, this.boost.timeLeft,
+      this.groundedWheels, this.airTime, , this.boost.stored, this.boost.padLeft,
       this.stun, this.stunLeft, this.immuneLeft, this.lostTime, this.s, this.safeS,
-      this.resets, this.landings, this.landingSpeed, this.hops, this.tricks, this.boosts, this.bumps,
+      this.resets, this.landings, this.landingSpeed, this.hops, this.boosts, this.bumps,
       this.throttle, , c.wheelAngle,
     ] = n.slice(13);
     this.drifting = n[14] === 1;
     this.driftSet = n[17] === 1;
-    this.trickDone = n[23] === 1;
-    this.braking = n[40] === 1;
+    this.hopped = n[22] === 1;
+    this.braking = n[38] === 1;
     for (let i = 0; i < 4; i++) {
-      c.compression[i] = n[42 + i];
-      c.spin[i] = n[46 + i];
+      c.compression[i] = n[40 + i];
+      c.spin[i] = n[44 + i];
       this.wheels[i].grounded = this.groundedWheels > 0;
     }
-    this.surface = SURFACES[n[50]] ?? 'packed';
+    this.surface = SURFACES[n[48]] ?? 'packed';
+    this.boost.ramp = n[49];
+    this.boost.burning = n[50] === 1;
+    this.pull = n[51];
     this.updateBasis();
   }
 
@@ -626,7 +671,7 @@ export class Vehicle {
   }
 }
 
-const SURFACES: Surface[] = ['packed', 'deep', 'wet', 'metal', 'water'];
+const SURFACES: Surface[] = ['packed', 'deep', 'wet', 'metal', 'water', 'asphalt'];
 
 /** Push two buggies apart, the heavier one giving less. Returns how hard they met. */
 export function collideVehicles(a: Vehicle, b: Vehicle): number {
@@ -648,9 +693,16 @@ export function collideVehicles(a: Vehicle, b: Vehicle): number {
   const closing = (a.velocity.x - b.velocity.x) * dx + (a.velocity.z - b.velocity.z) * dz;
   if (closing >= 0) return 0;
   const impulse = -closing * 1.35;
-  a.velocity.x += dx * impulse * share;
-  a.velocity.z += dz * impulse * share;
-  b.velocity.x -= dx * impulse * (1 - share);
-  b.velocity.z -= dz * impulse * (1 - share);
+  // Boosting into someone sends them flying and barely slows you.
+  const { ram } = config.hits;
+  const aRams = a.boost.active && !b.boost.active;
+  const bRams = b.boost.active && !a.boost.active;
+  const forA = share * (bRams ? ram : aRams ? 1 / ram : 1) * b.stats.ram;
+  const forB = (1 - share) * (aRams ? ram : bRams ? 1 / ram : 1) * a.stats.ram;
+  if (-closing > 3) for (const v of [a, b]) v.earnFromHit();
+  a.velocity.x += dx * impulse * forA;
+  a.velocity.z += dz * impulse * forA;
+  b.velocity.x -= dx * impulse * forB;
+  b.velocity.z -= dz * impulse * forB;
   return -closing;
 }

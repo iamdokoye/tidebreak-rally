@@ -2,7 +2,7 @@ import { dimensions } from '../config';
 import { seeded } from '../core/math';
 import { noInput, type DriveInput } from '../input/types';
 import { collideVehicles, Vehicle } from '../physics/vehicle';
-import { SIZE, type CoralRun } from '../track/coralRun';
+import { SIZE, type Track } from '../track/track';
 import { AiDriver } from './ai';
 import { ItemWorld, type Item } from './items';
 import { AI_NAMES, BUGGIES } from './roster';
@@ -19,7 +19,7 @@ export interface Entrant {
 export interface RaceEvent {
   type:
     | 'count' | 'go' | 'lap' | 'finish'
-    | 'pickup' | 'use' | 'pulse' | 'bounce' | 'blast' | 'dive' | 'pop' | 'hit' | 'block' | 'bump';
+    | 'pickup' | 'use' | 'pulse' | 'bounce' | 'blast' | 'dive' | 'pop' | 'hit' | 'block' | 'clash' | 'bump';
   racer: number;
   x: number;
   y: number;
@@ -40,22 +40,28 @@ export interface Racer extends Entrant {
   time: number;
   bestLap: number;
   lapStart: number;
-  item: Item;
-  /** Seconds until a just-collected item can be used. */
+  /** Carried items, at most three. The first is the one that fires. */
+  items: Item[];
+  /** Seconds until the next item can be used. */
   itemDelay: number;
   shield: number;
 }
 
 export type Phase = 'countdown' | 'racing' | 'done';
 
+/** Computers take whatever places are left on the grid. */
+export const computersFor = (humans: number, rules: Rules) => (MODES[rules.mode].computers ? Math.max(dimensions.racers - humans, 0) : 0);
+
 /** Fill the grid up with computer drivers if the mode has them, avoiding repeats where possible. */
 export function fillGrid(humans: Entrant[], seed: number, rules: Rules = defaultRules()): Entrant[] {
   if (!MODES[rules.mode].computers) return humans;
   const random = seeded(seed);
   const names = [...AI_NAMES].sort(() => random() - 0.5);
+  const taken = new Set(humans.map((h) => h.buggy));
+  const cars = BUGGIES.map((_, i) => i).filter((i) => !taken.has(i)).sort(() => random() - 0.5);
   const grid: Entrant[] = [];
-  for (let i = 0; grid.length < dimensions.racers - humans.length; i++) {
-    grid.push({ name: names[i], buggy: (i + humans[0].buggy + 1) % BUGGIES.length, driver: (i + humans[0].driver + 1) % 4, player: null });
+  for (let i = 0; i < computersFor(humans.length, rules); i++) {
+    grid.push({ name: names[i], buggy: cars[i % cars.length], driver: (i + humans[0].driver + 1) % 4, player: null });
   }
   return [...grid, ...humans]; // humans start at the back, with everyone to pass
 }
@@ -73,23 +79,23 @@ export class Race {
   private lastCount = 4;
   private firstHumanDone = 0;
 
-  constructor(readonly track: CoralRun, entrants: Entrant[], seed: number, readonly rules: Rules = defaultRules()) {
+  constructor(readonly track: Track, entrants: Entrant[], seed: number, readonly rules: Rules = defaultRules()) {
     const random = seeded(seed);
     this.length = track.length;
     this.racers = entrants.map((entrant, id) => {
       const vehicle = new Vehicle(track, { ...BUGGIES[entrant.buggy].stats });
-      // With nobody to pass on the way, a duel starts level.
-      vehicle.reset(MODES[rules.mode].computers ? track.gridPose(id) : track.gridPose(id, 0));
+      // With no computers to pass on the way, players start side by side in pairs.
+      vehicle.reset(MODES[rules.mode].computers ? track.gridPose(id) : track.gridPose(id, id >> 1));
       return {
         ...entrant, id, vehicle, progress: vehicle.s - track.length, place: id + 1, finished: false, time: 0,
-        bestLap: 0, lapStart: 0, item: 'none', itemDelay: 0, shield: 0,
+        bestLap: 0, lapStart: 0, items: [], itemDelay: 0, shield: 0,
       };
     });
     this.items = new ItemWorld(track, this.racers, (e) => this.events.push(e), random, (a, b) => this.friends(a, b));
-    this.ai = this.racers.map((r) => new AiDriver(track, r, random, r.player ? 'medium' : rules.level));
+    this.ai = this.racers.map((r) => new AiDriver(track, r, random, r.player ? 'medium' : rules.level, this.racers, (a, b) => this.friends(a, b)));
   }
 
-  /** Two players on the same side: their items leave each other alone. */
+  /** Players on the same side: their items leave each other alone. */
   friends(a: number, b: number) {
     return a !== b && MODES[this.rules.mode].friends && !!this.racers[a]?.player && !!this.racers[b]?.player;
   }
@@ -130,7 +136,8 @@ export class Race {
       for (let input of list) {
         if (racer.finished) input = { ...input, item: false, boost: false, throttle: input.throttle * 0.7 };
         if (held) input = { ...noInput(), steer: input.steer };
-        if (input.item) this.items.use(racer);
+        if (input.swap && racer.items.length > 1) racer.items.push(racer.items.shift()!);
+        if (input.item) this.items.use(racer, input.back ? -1 : 1);
         vehicle.step(input, dt);
         this.advance(racer);
       }

@@ -1,30 +1,18 @@
-import { BufferAttribute, BufferGeometry, Color, Group, Mesh } from 'three';
+import { BufferAttribute, BufferGeometry, Color, Group, Mesh, MeshBasicMaterial } from 'three';
 import { clamp, lerp, seeded } from '../core/math';
-import { BOUNDS, type CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 import type { Ribbon } from '../track/ribbon';
-import { toy } from './materials';
+import { glows, relief, toy } from './materials';
 import { color, palette } from './palette';
-import { plankTexture, sandTexture } from './textures';
+import { asphaltTexture, pavingTexture, plankTexture, sandTexture } from './textures';
+import type { Theme } from './themes';
 
 const smooth = (a: number, b: number, v: number) => {
   const k = clamp((v - a) / (b - a), 0, 1);
   return k * k * (3 - 2 * k);
 };
 
-const SAND = color(palette.sand);
-const WET = color(palette.wetSand);
-const GRASS = color('#b9b765');
-const HILL = color('#e5a869');
-
-/** Sand by height and place: wet at the shore, grassy inland, terracotta on the high dunes. */
-function landColor(x: number, z: number, h: number, out: Color) {
-  const patch = Math.sin(x * 0.045 + Math.sin(z * 0.05) * 1.8) * Math.sin(z * 0.052 + 1) + Math.sin(x * 0.013 - z * 0.017);
-  out.copy(SAND).lerp(GRASS, 0.62 * smooth(0.25, 1.1, patch) * smooth(1.6, 3.4, h) * (1 - smooth(11, 17, h)));
-  out.lerp(HILL, 0.5 * smooth(9, 22, h)).lerp(WET, 1 - smooth(0.1, 0.9, h));
-  return out.multiplyScalar(1 + 0.05 * Math.sin(x * 0.05 + Math.sin(z * 0.04) * 2) * Math.sin(z * 0.06));
-}
-
-/** A coral cluster that lights the rock around it. */
+/** A small lamp or coral cluster that lights what is around it. */
 export interface CaveLight {
   x: number;
   y: number;
@@ -34,10 +22,10 @@ export interface CaveLight {
 
 /** How much sky a main-road sample sees: 1 outdoors, 0 deep in the cave. */
 export function openness(ribbon: Ribbon, i: number): number {
-  const section = ribbon.section[ribbon.wrap(i)];
-  if (section !== 'cave') return section === 'tunnel' ? 0.55 : 1;
+  const roof = ribbon.roof[ribbon.wrap(i)];
+  if (roof !== 2) return roof === 1 ? 0.55 : 1;
   let edge = 0;
-  while (edge < 9 && ribbon.section[ribbon.wrap(i + edge)] === 'cave' && ribbon.section[ribbon.wrap(i - edge)] === 'cave') edge++;
+  while (edge < 9 && ribbon.roof[ribbon.wrap(i + edge)] === 2 && ribbon.roof[ribbon.wrap(i - edge)] === 2) edge++;
   return 1 - smooth(1, 9, edge);
 }
 
@@ -71,11 +59,13 @@ function finish(position: number[], colors: number[], uv: number[] | null, bakes
 }
 
 /** Land in tiles, so what is behind the camera is not drawn. */
-export function createLand(track: CoralRun) {
+export function createLand(track: Track, theme: Theme) {
   const group = new Group();
-  const material = toy({ map: sandTexture(9, 1), roughness: 1 });
+  const map = theme.paved ? pavingTexture() : sandTexture(9, 1);
+  const material = relief(toy({ map, roughness: theme.paved ? 0.85 : 1 }), map, theme.paved ? 0.05 : 0.7);
+  const tile = theme.paved ? 6 : 14;
   const { cols, rows, heights } = track;
-  const { minX, minZ, cell } = BOUNDS;
+  const { minX, minZ, cell } = track.bounds;
   const TILE = 26;
   const c = new Color();
   const h = (cx: number, r: number) => heights[clamp(r, 0, rows - 1) * cols + clamp(cx, 0, cols - 1)];
@@ -100,9 +90,9 @@ export function createLand(track: CoralRun) {
           const nz = h(c0 + k, r0 + r - 1) - h(c0 + k, r0 + r + 1);
           const n = Math.hypot(nx, 2 * cell, nz);
           normal.push(nx / n, (2 * cell) / n, nz / n);
-          landColor(x, z, y, c);
+          theme.land(x, z, y, c);
           colors.push(c.r, c.g, c.b);
-          uv.push(x / 14, z / 14);
+          uv.push(x / tile, z / tile);
           if (r < d && k < w) {
             const i = r * (w + 1) + k;
             index.push(i, i + w + 1, i + 1, i + 1, i + w + 1, i + w + 2);
@@ -116,26 +106,33 @@ export function createLand(track: CoralRun) {
       g.setAttribute('color', new BufferAttribute(new Float32Array(colors), 3));
       g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
       g.setIndex(index);
-      const tile = new Mesh(g, material);
-      tile.receiveShadow = true;
-      group.add(tile);
+      const piece = new Mesh(g, material);
+      piece.receiveShadow = true;
+      group.add(piece);
     }
   }
   return group;
 }
 
-/** Every road surface: packed, wet and deep sand with soft shoulders, and metal decks. */
-export function createRoads(track: CoralRun, lights: CaveLight[]) {
+/** Every road surface: sand with soft shoulders, tarmac with pavements, and decks on legs. */
+export function createRoads(track: Track, lights: CaveLight[], theme: Theme) {
   const group = new Group();
-  const sand = toy({ map: sandTexture(3, 7), roughness: 0.95 });
-  const wet = toy({ map: sandTexture(2, 5), roughness: 0.28 });
-  const metal = toy({ map: plankTexture(), roughness: 0.42, metalness: 0.35 });
-  const base = { packed: color(palette.packedSand), wet: color('#9a6a48'), deep: color('#f0c07c'), metal: color('#f3ead9'), water: color(palette.wetSand) };
+  const grain = sandTexture(3, 7);
+  const damp = sandTexture(2, 5);
+  const planks = plankTexture();
+  const tar = asphaltTexture();
+  const materials = {
+    sand: relief(toy({ map: grain, roughness: 0.95 }), grain, 0.35),
+    wet: theme.paved ? relief(toy({ map: tar, roughness: 0.24 }), tar, 0.012) : relief(toy({ map: damp, roughness: 0.28 }), damp, 0.12),
+    metal: relief(toy({ map: planks, roughness: 0.42, metalness: 0.35 }), planks, 0.05),
+    asphalt: relief(toy({ map: tar, roughness: 0.62 }), tar, 0.016),
+  };
+  const base = Object.fromEntries(Object.entries(theme.road).map(([k, hex]) => [k, color(hex)])) as Record<keyof Theme['road'], Color>;
   const c = new Color();
   const land = new Color();
 
   track.ribbons.forEach((ribbon, which) => {
-    const kind = (i: number) => (ribbon.pier[i] ? 'metal' : ribbon.surface[i] === 'wet' ? 'wet' : 'sand');
+    const kind = (i: number) => (ribbon.surface[i] === 'metal' || ribbon.surface[i] === 'wet' || ribbon.surface[i] === 'asphalt' ? ribbon.surface[i] : 'sand') as keyof typeof materials;
     const last = ribbon.closed ? ribbon.count : ribbon.count - 1;
     let start = 0;
     while (start < last) {
@@ -144,13 +141,14 @@ export function createRoads(track: CoralRun, lights: CaveLight[]) {
         continue;
       }
       const material = kind(ribbon.wrap(start));
+      const deck = ribbon.pier[ribbon.wrap(start)] === 1;
       let end = start;
       // Short runs, so the road is culled in pieces too.
-      while (end < last && end - start < 60 && !ribbon.gap[ribbon.wrap(end + 1)] && kind(ribbon.wrap(end)) === material) end++;
+      while (end < last && end - start < 60 && !ribbon.gap[ribbon.wrap(end + 1)] && kind(ribbon.wrap(end)) === material && !!ribbon.pier[ribbon.wrap(end)] === deck) end++;
       if (end > start) {
-        const mesh = new Mesh(strip(ribbon, start, end, material === 'metal', which > 0), material === 'metal' ? metal : material === 'wet' ? wet : sand);
+        const mesh = new Mesh(strip(ribbon, start, end, deck, which > 0), materials[material]);
         mesh.receiveShadow = true;
-        mesh.castShadow = material === 'metal';
+        mesh.castShadow = deck;
         group.add(mesh);
       }
       start = Math.max(end, start + 1);
@@ -164,9 +162,10 @@ export function createRoads(track: CoralRun, lights: CaveLight[]) {
     const uv: number[] = [];
     const bakes: number[] = [];
     const index: number[] = [];
+    const thick = theme.paved && !shortcut ? 1.3 : 0.5;
     // [share of half width, metres beyond the edge, metres down, brightness]
     const profile = deck
-      ? [[-1, 0, 0.5, 0.6], [-1, 0, 0, 0.75], [-0.94, 0, 0, 0.75], [-0.93, 0, 0, 1], [0, 0, 0, 1], [0.93, 0, 0, 1], [0.94, 0, 0, 0.75], [1, 0, 0, 0.75], [1, 0, 0.5, 0.6]]
+      ? [[-1, 0, thick, 0.6], [-1, 0, 0, 0.75], [-0.94, 0, 0, 0.75], [-0.93, 0, 0, 1], [0, 0, 0, 1], [0.93, 0, 0, 1], [0.94, 0, 0, 0.75], [1, 0, 0, 0.75], [1, 0, thick, 0.6], [-1, 0, thick, 0.35]]
       : [
           [-1, 3.3, 0.2, 1], [-1, 2.2, 0, 1], [-1, 1.2, 0, 1], [-1, 0.4, 0, 1], [-0.95, 0, 0, 1], [-0.5, 0, 0, 0.97], [-0.32, 0, 0, 0.84], [-0.14, 0, 0, 0.98],
           [0.14, 0, 0, 0.98], [0.32, 0, 0, 0.84], [0.5, 0, 0, 0.97], [0.95, 0, 0, 1], [1, 0.4, 0, 1], [1, 1.2, 0, 1], [1, 2.2, 0, 1], [1, 3.3, 0.2, 1],
@@ -184,9 +183,9 @@ export function createRoads(track: CoralRun, lights: CaveLight[]) {
         const under = track.terrain(x, z);
         if (beyond > 0) y = Math.max(under, lerp(y, under, smooth(0, 3, beyond))) + 0.02;
         position.push(x, y - down, z);
-        landColor(x, z, y, land);
+        theme.land(x, z, y, land);
         c.copy(base[ribbon.surface[k]]).multiplyScalar(shade);
-        if (!deck) c.lerp(land, smooth(0, 1.6, beyond) * (open > 0.5 ? 1 : 0.4) + (shortcut && beyond === 0 ? 0.25 : 0));
+        if (!deck) c.lerp(land, smooth(0, theme.paved ? 0.5 : 1.6, beyond) * (open > 0.5 ? 1 : 0.4) + (shortcut && beyond === 0 ? 0.25 : 0));
         colors.push(c.r, c.g, c.b);
         uv.push(deck ? v / 4 : v / 9, (i * ribbon.step) / (deck ? 4 : 9));
         const at = bakes.length;
@@ -211,11 +210,13 @@ export interface ShellShape {
   inner: string;
   lights: CaveLight[];
   sealed: boolean;
+  /** Lumpy like rock, or as smooth as poured concrete. */
+  smooth?: boolean;
 }
 export const SEGMENTS = 14;
 
 /** Rock wrapped around a stretch of road, with any holes `solid` leaves. */
-export function createShell(track: CoralRun, from: number, to: number, shape: ShellShape) {
+export function createShell(track: Track, from: number, to: number, shape: ShellShape) {
   const m = track.main;
   const EVERY = 1;
   const rings = Math.floor((to - from) / EVERY);
@@ -242,7 +243,7 @@ export function createShell(track: CoralRun, from: number, to: number, shape: Sh
         const x0 = m.x[i] - m.dz[i] * v;
         const z0 = m.z[i] + m.dx[i] * v;
         // Lumps only ever push away from the road.
-        const push = (noise(x0 * 1.6, y * 1.5, z0 * 1.6) + 1.2) * (outer ? 1.6 : 0.85);
+        const push = shape.smooth ? 0 : (noise(x0 * 1.6, y * 1.5, z0 * 1.6) + 1.2) * (outer ? 1.6 : 0.85);
         v -= Math.cos(a) * push;
         y += Math.sin(a) * push;
         const x = m.x[i] - m.dz[i] * v;
@@ -250,7 +251,7 @@ export function createShell(track: CoralRun, from: number, to: number, shape: Sh
         if (outer && (j === 0 || j === SEGMENTS)) y = Math.min(y, track.terrain(x, z) - 1);
         position.push(x, y, z);
         const band = 0.5 + 0.5 * Math.sin(y * 1.1 + noise(x, 0, z) * 2); // strata
-        c.copy(outer ? outerTint : innerTint).lerp(dark, band * 0.2);
+        c.copy(outer ? outerTint : innerTint).lerp(dark, shape.smooth ? 0 : band * 0.2);
         colors.push(c.r, c.g, c.b);
         const at = bakes.length;
         if (outer) bakes.push(0, 0, 0, 1);
@@ -272,13 +273,13 @@ export function createShell(track: CoralRun, from: number, to: number, shape: Sh
       if (j < SEGMENTS - 1 && !has(r, j + 1)) quad(at(r, 1, j + 1), at(r + 1, 1, j + 1), at(r, 0, j + 1), at(r + 1, 0, j + 1));
     }
   }
-  const mesh = new Mesh(finish(position, colors, null, bakes, index), toy({ roughness: 0.92, side: 2 }, undefined, 0, 1));
+  const mesh = new Mesh(finish(position, colors, null, bakes, index), toy({ roughness: 0.92, side: 2 }, undefined, 0, shape.smooth ? 0 : 1));
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
 
 /** Glowing coral along both cave walls. */
-export function caveLights(track: CoralRun): CaveLight[] {
+export function caveLights(track: Track): CaveLight[] {
   const m = track.main;
   const random = seeded(77);
   const tints = [color('#ff6a52'), color('#3fe9e2'), color('#ff8fb0'), color('#ffb35c')];
@@ -291,4 +292,95 @@ export function caveLights(track: CoralRun): CaveLight[] {
     lights.push({ x: m.x[i] - m.dz[i] * v, z: m.z[i] + m.dx[i] * v, y: m.y[i] + 0.3 + random() * 2.2, tint: tints[Math.floor(random() * 4)] });
   }
   return lights;
+}
+
+/** Painted lines: solid at both edges, dashed down the middle. */
+export function createMarkings(ribbon: Ribbon) {
+  const position: number[] = [];
+  const index: number[] = [];
+  const line = (i: number, v: number, width: number) => {
+    const at = position.length / 3;
+    for (const k of [ribbon.wrap(i), ribbon.wrap(i + 1)]) {
+      for (const side of [-1, 1]) {
+        const across = (v === 0 ? 0 : Math.sign(v) * (ribbon.half[k] + v * Math.sign(v))) + (side * width) / 2;
+        position.push(ribbon.x[k] - ribbon.dz[k] * across, ribbon.y[k] + ribbon.bank[k] * across + 0.025, ribbon.z[k] + ribbon.dx[k] * across);
+      }
+    }
+    index.push(at, at + 1, at + 2, at + 1, at + 3, at + 2);
+  };
+  for (let i = 0; i < ribbon.count; i++) {
+    if (ribbon.gap[i] || ribbon.gap[ribbon.wrap(i + 1)] || ribbon.surface[i] === 'metal') continue;
+    line(i, 0.55, 0.16);
+    line(i, -0.55, 0.16);
+    if (i % 6 < 2) line(i, 0, 0.2);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(position), 3));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  const paint = toy({ vertexColors: false, color: '#e9e2d4', roughness: 0.6, transparent: true, opacity: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const mesh = new Mesh(g, paint);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** Low walls along the open stretches that have solid sides, topped by a powered light line. */
+export function createBarriers(ribbon: Ribbon) {
+  const group = new Group();
+  const concrete = toy({ roughness: 0.8 });
+  const glow = new MeshBasicMaterial({ vertexColors: true });
+  // [metres outward, metres up, brightness]
+  const shape = [[-0.05, -0.05, 0.7], [0.06, 0.28, 0.9], [0.2, 0.5, 1], [0.22, 0.92, 1], [0.5, 0.92, 1], [0.52, 0.5, 0.95], [0.75, -0.6, 0.7]];
+  const pale = color('#d8cfc2');
+  const tints = [color(palette.cyan).multiplyScalar(1.35), color(palette.coral).multiplyScalar(1.35)];
+  const open = (i: number) => ribbon.walls[i] && !ribbon.roof[i] && !ribbon.gap[i];
+  for (const side of [-1, 1]) {
+    for (let start = 0; start < ribbon.count; ) {
+      if (!open(start)) {
+        start++;
+        continue;
+      }
+      let end = start;
+      while (end < ribbon.count && end - start < 50 && open(ribbon.wrap(end + 1))) end++;
+      const wall = { position: [] as number[], colors: [] as number[], bakes: [] as number[], index: [] as number[] };
+      const light = { position: [] as number[], colors: [] as number[], index: [] as number[] };
+      for (let i = start; i <= end; i++) {
+        const k = ribbon.wrap(i);
+        const put = (to: number[], out: number, up: number) => {
+          const v = side * (ribbon.half[k] + out);
+          to.push(ribbon.x[k] - ribbon.dz[k] * v, ribbon.y[k] + ribbon.bank[k] * side * ribbon.half[k] + up, ribbon.z[k] + ribbon.dx[k] * v);
+        };
+        shape.forEach(([out, up, shade], j) => {
+          put(wall.position, out, up);
+          wall.colors.push(pale.r * shade, pale.g * shade, pale.b * shade);
+          wall.bakes.push(0, 0, 0, 1);
+          if (i === end || j === shape.length - 1) return;
+          const a = (i - start) * shape.length + j;
+          const b = a + shape.length;
+          if (side > 0) wall.index.push(a, a + 1, b, a + 1, b + 1, b);
+          else wall.index.push(a, b, a + 1, a + 1, b, b + 1);
+        });
+        const tint = tints[side > 0 ? 0 : 1];
+        for (const [out, up] of [[0.2, 0.8], [0.2, 0.9]]) {
+          put(light.position, out - 0.02, up);
+          light.colors.push(tint.r, tint.g, tint.b);
+        }
+        if (i < end) {
+          const a = (i - start) * 2;
+          light.index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        }
+      }
+      if (end > start) {
+        const mesh = new Mesh(finish(wall.position, wall.colors, null, wall.bakes, wall.index), concrete);
+        mesh.receiveShadow = true;
+        const line = new BufferGeometry();
+        line.setAttribute('position', new BufferAttribute(new Float32Array(light.position), 3));
+        line.setAttribute('color', new BufferAttribute(new Float32Array(light.colors), 3));
+        line.setIndex(light.index);
+        group.add(mesh, glows(new Mesh(line, glow)));
+      }
+      start = end + 1;
+    }
+  }
+  return group;
 }

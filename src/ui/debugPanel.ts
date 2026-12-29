@@ -2,19 +2,20 @@ import GUI from 'lil-gui';
 import { config, spec, type Group } from '../config';
 import type { Vehicle } from '../physics/vehicle';
 
-const STORAGE_KEY = 'tidebreak.tuning.4';
+const STORAGE_KEY = 'tidebreak.tuning.6';
 const TITLES: Record<Group, string> = {
   engine: 'Engine',
   steering: 'Steering',
   grip: 'Grip',
   drift: 'Drift',
-  hop: 'Hop and tricks',
+  hop: 'Hop',
   boost: 'Boost',
   surfaces: 'Surfaces',
   suspension: 'Suspension',
   air: 'Air',
   reset: 'Auto reset',
   race: 'Race and items',
+  hits: 'Hits and shoves',
   aiEasy: 'Computer drivers: easy',
   aiMedium: 'Computer drivers: medium',
   aiHard: 'Computer drivers: hard',
@@ -56,8 +57,12 @@ export function applyTuning(raw: unknown) {
   }
 }
 
+/** Only while developing: in the public game everyone drives the same buggies. */
+export const tunable = import.meta.env.DEV;
+
 /** Bring back values from the last visit. Run before anything reads the config. */
 export function restoreTuning() {
+  if (!tunable) return;
   try {
     applyTuning(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}'));
   } catch {
@@ -138,7 +143,7 @@ export class DebugPanel {
     if (!v) return;
     this.readout.speed = `${Math.hypot(v.forwardSpeed, v.sideSpeed).toFixed(1)} m/s`;
     this.readout.slip = `${Math.abs((v.slipAngle * 180) / Math.PI).toFixed(0)}°`;
-    this.readout.grip = v.groundedWheels === 0 ? 'Airborne' : v.drifting ? `Drifting, filling segment ${v.boost.level}` : v.driftAmount > 0.05 ? 'Recovering' : 'Full grip';
+    this.readout.grip = v.groundedWheels === 0 ? 'Airborne' : v.drifting ? `Drifting, sparks at level ${v.boost.level}` : v.driftAmount > 0.05 ? 'Recovering' : 'Full grip';
     this.readout.wheels = `${v.groundedWheels} of 4`;
     this.readout.air = `${v.lastAirTime.toFixed(2)} s`;
   }

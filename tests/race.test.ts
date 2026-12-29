@@ -5,10 +5,10 @@ import { STUN } from '../src/physics/vehicle';
 import { AiDriver } from '../src/race/ai';
 import { DRONE, warningFor, type Item } from '../src/race/items';
 import { fillGrid, Race } from '../src/race/race';
-import { CoralRun } from '../src/track/coralRun';
+import { trackFor } from '../src/track/maps';
 import { DT, input } from './driver';
 
-const track = new CoralRun();
+const track = trackFor('coral');
 const newRace = (seed = 3) => new Race(track, fillGrid([{ name: 'Me', buggy: 0, driver: 0, player: 'me' }], seed), seed);
 
 describe('Coral Run', () => {
@@ -21,6 +21,9 @@ describe('Coral Run', () => {
     expect(Math.max(...track.main.y) - Math.min(...track.main.y)).toBeGreaterThan(18);
   });
 
+});
+
+describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')]])('%s', (_, track) => {
   it('is level with its own road everywhere, and never pokes land through it', () => {
     const out = { height: 0, normal: { set: () => ({ normalize: () => {} }) } as never, surface: 'packed' as const };
     for (let s = 0; s < track.length; s += 3) {
@@ -37,20 +40,32 @@ describe('Coral Run', () => {
   it('makes both shortcuts shorter than the road they skip', () => {
     for (const cut of track.shortcuts) expect(cut.ribbon.length).toBeLessThan((cut.toS - cut.fromS) * 0.85);
   });
+
+  it('keeps every building, lamp and palm off the road', () => {
+    for (const b of track.buildings) {
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) {
+        const [x, z] = [u * b.hx, v * b.hz];
+        const c = Math.cos(b.turn);
+        const n = Math.sin(b.turn);
+        expect(track.locate(b.x + x * c + z * n, 1000, b.z - x * n + z * c).beyond).toBeGreaterThan(1);
+      }
+    }
+    for (const o of [...track.lamps, ...track.palms]) expect(track.locate(o.x, 1000, o.z).beyond).toBeGreaterThan(0);
+  });
 });
 
 describe('a whole race', () => {
   it('a duel is two players, level on the grid, and co-op items spare your partner', () => {
     const two = [{ name: 'A', buggy: 0, driver: 0, player: 'a' }, { name: 'B', buggy: 1, driver: 1, player: 'b' }];
-    const duel = { mode: 'duel', level: 'hard' } as const;
+    const duel = { mode: 'duel', level: 'hard', map: 'coral' } as const;
     const race = new Race(track, fillGrid(two, 3, duel), 3, duel);
     expect(race.racers.map((r) => r.name)).toEqual(['A', 'B']);
     expect(race.racers[0].vehicle.s).toBeCloseTo(race.racers[1].vehicle.s, 0);
     expect(race.friends(0, 1)).toBe(false);
     const coop = new Race(track, fillGrid(two, 3), 3);
-    expect(coop.racers).toHaveLength(6);
-    expect(coop.friends(4, 5)).toBe(true);
-    expect(coop.friends(0, 5)).toBe(false);
+    expect(coop.racers).toHaveLength(8);
+    expect(coop.friends(6, 7)).toBe(true);
+    expect(coop.friends(0, 7)).toBe(false);
     for (const [r, stunned] of [[race, true], [coop, false]] as const) {
       r.phase = 'racing';
       r.clock = 1;
@@ -60,7 +75,7 @@ describe('a whole race', () => {
       b.vehicle.reset(track.poseAt(74));
       [a.progress, b.progress] = [60, 74];
       a.vehicle.immuneLeft = b.vehicle.immuneLeft = 0;
-      a.item = 'emp';
+      a.items = ['emp'];
       let hit = false;
       for (let i = 0; i < 90; i++) {
         r.step(DT, new Map([['a', input({ item: i === 1 })], ['b', noInput()]]));
@@ -81,7 +96,7 @@ describe('a whole race', () => {
     const race = newRace();
     race.phase = 'racing';
     race.clock = 1;
-    const me = race.racers[5];
+    const me = race.racers.at(-1)!;
     for (const s of [track.length - 5, 5, track.length - 5, 5]) {
       me.vehicle.reset(track.poseAt(s));
       race.step(DT, new Map([['me', noInput()]]));
@@ -94,7 +109,7 @@ describe('a whole race', () => {
     const race = newRace();
     race.phase = 'racing';
     race.clock = 1;
-    const me = race.racers[5];
+    const me = race.racers.at(-1)!;
     me.vehicle.reset(track.poseAt(700));
     race.step(DT, new Map([['me', noInput()]]));
     expect(me.vehicle.s > track.length - 60 || me.vehicle.s < 60).toBe(true);
@@ -108,7 +123,7 @@ describe('items', () => {
   const duel = (gap = 14) => {
     // Duel rules: every car here is a player, and co-op partners cannot hurt each other.
     const everyone = [{ name: 'Me', buggy: 0, driver: 0, player: 'me' }];
-    race = new Race(track, fillGrid(everyone, 3), 3, { mode: 'duel', level: 'medium' });
+    race = new Race(track, fillGrid(everyone, 3), 3, { mode: 'duel', level: 'medium', map: 'coral' });
     race.phase = 'racing';
     race.clock = 1;
     race.racers.forEach((r, i) => {
@@ -130,7 +145,7 @@ describe('items', () => {
     return events;
   };
   const give = (i: number, item: Item) => {
-    race.racers[i].item = item;
+    race.racers[i].items = [item];
     race.racers[i].itemDelay = 0;
   };
   beforeEach(() => duel());
@@ -185,7 +200,7 @@ describe('items', () => {
   it('a mine lands behind, arms, and spins out whoever drives over it', () => {
     duel(20);
     give(0, 'mine');
-    const events = play(5, (i, t) => ({ item: i === 0 && t === 0, throttle: i === 1 && t > 1.8 ? 0.6 : 0 }));
+    const events = play(5, (i, t) => ({ item: i === 0 && t === 0, back: true, throttle: i === 1 && t > 1.8 ? 0.6 : 0 }));
     const hit = events.find((e) => e.type === 'hit');
     expect(hit).toMatchObject({ racer: 1, by: 0, item: 'mine' });
   });
@@ -206,6 +221,83 @@ describe('items', () => {
     expect(race.racers[0].shield).toBe(0);
   });
 
+  it('carries three items, fires the front one, and swaps the order', () => {
+    const me = race.racers[0];
+    const spot = track.capsuleSpots[0];
+    for (let i = 0; i < 5; i++) {
+      race.items.capsules[0] = 0;
+      me.vehicle.reset({ x: spot.x, y: spot.y + 1, z: spot.z, heading: 0 });
+      play(DT);
+    }
+    expect(me.items).toHaveLength(3);
+    expect(race.items.capsules[0]).toBe(0); // full hands leave it for someone else
+    race.items.capsules[0] = 1e9;
+    me.items = ['shield', 'mine', 'disc'];
+    me.itemDelay = 0;
+    play(DT, () => ({ swap: true }));
+    expect(me.items).toEqual(['mine', 'disc', 'shield']);
+    play(0.1, () => ({ item: true })); // mashing the button fires one at a time
+    expect(me.items).toEqual(['disc', 'shield']);
+  });
+
+  it('a disc shoves whoever it hits sideways, ahead or behind, and a hop clears it', () => {
+    for (const [from, to, back] of [[1, 0, false], [0, 1, true]] as const) {
+      duel(25);
+      give(from, 'disc');
+      const before = race.racers[to].vehicle.current.position.clone();
+      const events = play(1, (i, t) => ({ item: i === from && t === 0, back }));
+      expect(events.find((e) => e.type === 'hit')).toMatchObject({ racer: to, by: from, item: 'disc' });
+      const pose = track.poseAt(race.racers[to].vehicle.s);
+      const moved = race.racers[to].vehicle.current.position.clone().sub(before);
+      expect(Math.abs(moved.x * -pose.dz + moved.z * pose.dx)).toBeGreaterThan(2);
+    }
+    duel(25);
+    give(1, 'disc');
+    let hopped = false;
+    const dodge = play(1.2, (i, t) => {
+      const d = race.items.things[0];
+      const hop = i === 0 && !hopped && !!d && d.reach > 60 + 25 - 9;
+      hopped ||= hop;
+      return { item: i === 1 && t === 0, hop };
+    });
+    expect(hopped).toBe(true);
+    expect(dodge.some((e) => e.type === 'hit')).toBe(false);
+  });
+
+  it('a disc fired behind shoots down a drone, and an EMP fries one', () => {
+    for (const block of ['disc', 'emp'] as const) {
+      duel(110);
+      give(1, 'drone');
+      give(0, block);
+      const events = play(4, (i, t) => ({ item: i === 1 ? t === 0 : t > 0.5 && t < 0.52, back: i === 0 }));
+      expect(events.find((e) => e.type === 'clash'), block).toMatchObject({ racer: 0, by: 1, item: 'drone' });
+      expect(events.some((e) => e.type === 'hit' && e.racer === 0), block).toBe(false);
+    }
+  });
+
+  it('a drone fired behind goes for the nearest chaser', () => {
+    duel(60);
+    give(0, 'drone');
+    const events = play(4, (i, t) => ({ item: i === 0 && t === 0, back: true }));
+    expect(events.find((e) => e.type === 'hit')).toMatchObject({ racer: 1, by: 0, item: 'drone' });
+  });
+
+  it('a mine lobbed ahead goes off on the car in front and throws it into the air, sparing the thrower', () => {
+    duel(16);
+    give(1, 'mine');
+    const { vehicle } = race.racers[0];
+    const start = vehicle.current.position.y;
+    let top = 0;
+    const events = play(2.5, (i, t) => {
+      top = Math.max(top, vehicle.current.position.y - start);
+      return { item: i === 1 && t === 0 };
+    });
+    expect(events.filter((e) => e.type === 'hit').map((e) => e.racer)).toEqual([0]);
+    expect(top).toBeGreaterThan(1);
+    expect(vehicle.stun).toBe(STUN.none);
+    expect(vehicle.current.position.y).toBeLessThan(start + 1);
+  });
+
   it('boost pads push without spending the meter', () => {
     const pad = track.pads[0];
     const { vehicle } = race.racers[0];
@@ -219,10 +311,10 @@ describe('items', () => {
 it('surfaces change speed as promised: metal, packed, then deep sand', () => {
   const top = (section: string, v: number) => {
     const race = newRace();
-    const car = race.racers[5].vehicle;
+    const car = race.racers.at(-1)!.vehicle;
     const m = track.main;
     const at = m.section.indexOf(section) * m.step + 10;
-    const ai = new AiDriver(track, race.racers[5], () => 0.5);
+    const ai = new AiDriver(track, race.racers.at(-1)!, () => 0.5);
     void ai;
     car.reset(track.poseAt(at, v));
     let best = 0;

@@ -1,18 +1,20 @@
 import {
   AdditiveBlending, BoxGeometry, BufferGeometry, CapsuleGeometry, Color, CylinderGeometry, DoubleSide, Euler, Group, IcosahedronGeometry, InstancedMesh, Matrix4,
-  Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SphereGeometry, TorusGeometry, Vector3, type PerspectiveCamera,
+  Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SphereGeometry, Texture, TorusGeometry, Vector3, type PerspectiveCamera, type ShaderMaterial,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { damp, seeded } from '../core/math';
-import { SIZE, type CoralRun, type GroundHit, type Place } from '../track/coralRun';
+import { SIZE, type Track, type GroundHit, type Place } from '../track/track';
 import type { Ribbon } from '../track/ribbon';
 import { lump, merge, paint } from './geometry';
-import { caveLights, createLand, createRoads, createShell, SEGMENTS, type CaveLight } from './ground';
-import { glows, lamp, toy, wind } from './materials';
+import { cityLights, createCity } from './city';
+import { caveLights, createBarriers, createLand, createMarkings, createRoads, createShell, SEGMENTS, type CaveLight } from './ground';
+import { glows, lamp, showRelief, toy, wind } from './materials';
 import { color, palette } from './palette';
 import * as props from './props';
 import type { Quality } from './quality';
 import { blobTexture } from './textures';
+import type { Theme } from './themes';
 import { Water } from './water';
 
 interface Buoy {
@@ -36,20 +38,27 @@ export class Scenery {
   private droneMeshes: InstancedMesh[];
   private rotors: InstancedMesh;
   private turbines: Vector3[] = [];
-  private clouds: InstancedMesh;
   private capsules: InstancedMesh[];
   private pads: MeshBasicMaterial;
   private sinceSort = 1;
   private forward = new Vector3();
   private quality!: Quality;
 
-  constructor(private track: CoralRun) {
-    const lights = caveLights(track);
-    this.water = new Water(track);
-    this.group.add(this.water.mesh, createLand(track), createRoads(track, lights));
-    this.addRock(lights);
+  constructor(private track: Track, readonly theme: Theme) {
+    const city = theme.paved;
+    const lights = city ? cityLights(track) : caveLights(track);
+    this.water = new Water(track, theme);
+    this.group.add(this.water.mesh, createLand(track, theme), createRoads(track, lights, theme));
+    if (city) {
+      this.group.add(createCity(track), createMarkings(track.main), createBarriers(track.main));
+      const [a, b] = this.span('tunnel');
+      this.group.add(createShell(track, a, b + 1, { height: 8.6, thick: 3, tint: '#8f857c', inner: '#cfc4b6', lights, sealed: true, smooth: true, solid: () => true }));
+    } else {
+      this.addRock(lights);
+      this.addShip();
+      this.addDome();
+    }
     this.addStructures();
-    this.addShip();
     this.addBackground();
 
     const random = seeded(5);
@@ -66,9 +75,9 @@ export class Scenery {
         const y = track.heightAt(x, z);
         if (y > 0.25) list.push({ x, y: y - 0.03, z, scale, turn: random() * 6.28 });
       };
-      for (let k = 0; k < 4; k++) put(beside.grass, 2 + random() ** 1.6 * 15, 0.8 + random() * 0.9);
-      if (random() < 0.4) put(beside.shell, 1.6 + random() * 7, 0.8 + random() * 1.2);
-      if (i % 5 === 0 && m.section[i] !== 'grove') put(beside.post, 2.6, 1, i % 10 ? -1 : 1);
+      for (let k = 0; k < 4 && !city; k++) put(beside.grass, 2 + random() ** 1.6 * 15, 0.8 + random() * 0.9);
+      if (!city && random() < 0.4) put(beside.shell, 1.6 + random() * 7, 0.8 + random() * 1.2);
+      if (!city && i % 5 === 0 && m.section[i] !== 'grove') put(beside.post, 2.6, 1, i % 10 ? -1 : 1);
       if (i % 18 === 0) for (const side of [-1, 1]) put(i % 36 ? beside.coral : beside.cyan, 3.3, 1.15, side);
     }
     const field = (places: Place[], near: BufferGeometry, far: BufferGeometry | null, sway = 0, options = {}, stone = 0) => {
@@ -76,6 +85,18 @@ export class Scenery {
       f.addTo(this.group);
       this.fields.push(f);
     };
+    if (city) {
+      // Flower beds beside the park's jump.
+      const { ribbon } = track.shortcuts[1];
+      for (let i = 4; i < ribbon.count - 4; i++) {
+        for (const side of [-1, 1]) {
+          const v = side * (ribbon.half[i] + 0.8 + random() * 5);
+          const x = ribbon.x[i] - ribbon.dz[i] * v;
+          const z = ribbon.z[i] + ribbon.dx[i] * v;
+          if (track.locate(x, 1000, z).beyond > 0.5) beside.grass.push({ x, y: track.heightAt(x, z) - 0.03, z, scale: 0.9 + random() * 0.8, turn: random() * 6.28 });
+        }
+      }
+    }
     field(track.palms, props.palm(true), props.palm(false), 0.022);
     field(track.rocks, props.rock(true), props.rock(false), 0, {}, 1.3);
     field(track.huts, props.hut(), null);
@@ -103,28 +124,44 @@ export class Scenery {
       const v = (i % 4 < 2 ? 1 : -1) * (m.half[i] + 4 + random() * 5);
       const x = m.x[i] - m.dz[i] * v;
       const z = m.z[i] + m.dx[i] * v;
-      if (m.section[i] !== 'tunnel' && m.section[i] !== 'cave') this.drones.push({ home: new Vector3(x, m.y[i] + 5.5 + random() * 3, z), phase: random() * 9 });
+      if (!m.roof[i]) this.drones.push({ home: new Vector3(x, m.y[i] + 5.5 + random() * 3, z), phase: random() * 9 });
     }
     this.droneMeshes = this.movers(props.drone(), props.droneGlow(), this.drones.length);
     this.drones.forEach((_, i) => this.droneMeshes[1].setColorAt(i, color(palette.cyan).multiplyScalar(1.7)));
 
     const { tower, rotor } = props.turbine();
-    for (const [x, z] of [[470, 150], [500, 40], [520, -80], [380, -330], [250, -370], [80, -380], [-120, -370], [-430, -200], [-460, -60], [-470, 60], [-200, 400], [60, 420], [260, 390]]) this.turbines.push(new Vector3(x * SIZE, 0, z * SIZE));
-    const towers = new InstancedMesh(tower, toy({ roughness: 0.5 }), this.turbines.length);
+    if (!city) for (const [x, z] of [[470, 150], [500, 40], [520, -80], [380, -330], [250, -370], [80, -380], [-120, -370], [-430, -200], [-460, -60], [-470, 60], [-200, 400], [60, 420], [260, 390]]) this.turbines.push(new Vector3(x * SIZE, 0, z * SIZE));
+    const towers = new InstancedMesh(tower, toy({ roughness: 0.5 }), Math.max(1, this.turbines.length));
     this.turbines.forEach((p, i) => towers.setMatrixAt(i, new Matrix4().makeTranslation(p.x, p.y, p.z)));
-    this.rotors = new InstancedMesh(rotor, toy({ roughness: 0.5 }), this.turbines.length);
+    this.rotors = new InstancedMesh(rotor, toy({ roughness: 0.5 }), Math.max(1, this.turbines.length));
     this.rotors.frustumCulled = false;
+    towers.count = this.rotors.count = this.turbines.length;
     this.group.add(towers, this.rotors);
 
-    this.clouds = this.addClouds();
     this.capsules = this.addCapsules();
     this.pads = this.addPads();
     this.contacts = new ContactShadows(track);
     this.group.add(this.contacts.mesh);
   }
 
+  /** Free everything, before another map takes its place. */
+  dispose() {
+    this.group.removeFromParent();
+    this.group.traverse((o) => {
+      const { geometry, material } = o as Partial<Mesh>;
+      geometry?.dispose();
+      for (const one of Array.isArray(material) ? material : material ? [material] : []) {
+        for (const value of Object.values(one)) if (value instanceof Texture) value.dispose();
+        for (const u of Object.values((one as ShaderMaterial).uniforms ?? {})) if (u.value instanceof Texture) u.value.dispose();
+        one.dispose();
+      }
+      if (o instanceof InstancedMesh) o.dispose();
+    });
+  }
+
   setQuality(q: Quality) {
     this.quality = q;
+    showRelief(q.detail);
     this.sinceSort = 1;
   }
 
@@ -177,7 +214,6 @@ export class Scenery {
     });
     for (const mesh of this.capsules) mesh.count = shown;
     for (const mesh of [...this.droneMeshes, this.rotors, ...this.capsules]) mesh.instanceMatrix.needsUpdate = true;
-    this.clouds.position.x = Math.sin(time * 0.006) * 220;
     this.pads.color.setScalar(1.35 + 0.45 * Math.sin(time * 7));
   }
 
@@ -302,20 +338,21 @@ export class Scenery {
       const k = ribbon.wrap(i);
       return [ribbon.x[k] - ribbon.dz[k] * v, ribbon.y[k] + y, ribbon.z[k] + ribbon.dx[k] * v];
     };
+    const city = this.theme.paved;
     for (const ribbon of track.ribbons) {
       for (let i = 2; i < ribbon.count - 2; i += 6) {
-        if (!ribbon.pier[i] || ribbon.gap[i]) continue;
+        if (!ribbon.pier[i] || ribbon.gap[i] || ribbon.surface[i] === 'asphalt') continue;
         for (const side of [-1, 1]) {
           const [x, y, z] = at(ribbon, i, side * (ribbon.half[i] - 0.4), -0.4);
           const bottom = Math.min(track.terrain(x, z) - 1, y - 1);
-          solid.push(paint(new CylinderGeometry(0.22, 0.3, y - bottom, 8).translate(x, (y + bottom) / 2, z), palette.trunk));
+          solid.push(paint(new CylinderGeometry(0.22, 0.3, y - bottom, 8).translate(x, (y + bottom) / 2, z), city ? palette.metal : palette.trunk));
           if (ribbon !== m) continue;
           solid.push(paint(new CylinderGeometry(0.42, 0.42, 0.5, 10).translate(x, 0.1, z), palette.white));
         }
       }
     }
     const [from, to] = this.span('boardwalk');
-    for (const side of [-1, 1]) {
+    for (const side of city ? [] : [-1, 1]) {
       for (const h of [0.55, 1.05]) {
         const line: [number, number, number][] = [];
         for (let i = from; i <= to; i += 4) line.push(at(m, i, side * (m.half[i] + 0.12), h));
@@ -341,10 +378,16 @@ export class Scenery {
       light.push(paint(props.pipe(inner.slice(1, -1), 0.07, 6, 48), tint, 1.7));
     };
     gate(0, palette.coral, 8.5);
-    const [jumpFrom] = this.span('jump');
-    for (const i of [from + 6, from + 28, from + 50, jumpFrom + 4]) gate(i, i === jumpFrom + 4 ? palette.coral : palette.cyan);
-    const sprint = this.span('dunes');
-    for (const f of [0.34, 0.62, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
+    if (city) {
+      const lip = m.gaps[0].from;
+      for (const back of [6, 34, 62]) gate(lip - back, back === 34 ? palette.cyan : palette.coral, 8.5);
+      for (const [x, z] of [[-196, -208], [-242, -160], [-260, 110], [140, 210], [-120, 217]]) gate(Math.round(track.find(x, z) / m.step), x < -200 ? palette.cyan : palette.coral, 8.5);
+    } else {
+      const [jumpFrom] = this.span('jump');
+      for (const i of [from + 6, from + 28, from + 50, jumpFrom + 4]) gate(i, i === jumpFrom + 4 ? palette.coral : palette.cyan);
+      const sprint = this.span('dunes');
+      for (const f of [0.34, 0.62, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
+    }
 
     // Start line: chequers on the ground and the name overhead.
     for (let k = 0; k < 22; k++) {
@@ -431,7 +474,7 @@ export class Scenery {
       const c = new Color();
       for (let v = 0; v < p.count; v++) {
         const y = p.getY(v);
-        c.set(y < 5 ? palette.sand : y < size * 0.3 ? '#8fae52' : palette.rock);
+        c.set(y < 5 ? palette.sand : y < size * 0.3 ? '#8b9c58' : palette.rock);
         colors.setXYZ(v, c.r, c.g, c.b);
       }
       land.push(peak);
@@ -441,7 +484,7 @@ export class Scenery {
     // Sky-city: white discs and towers held up by glowing lift rings.
     const city: BufferGeometry[] = [];
     const lift: BufferGeometry[] = [];
-    for (const [cx, cy, cz, size] of [[1470, 230, -56, 1.35], [1620, 310, 266, 0.8], [1260, 350, -364, 0.6], [-1370, 290, -460, 1.1]]) {
+    for (const [cx, cy, cz, size] of this.theme.paved ? [[-560, 300, -820, 1.25], [420, 380, -1080, 0.9], [980, 300, 260, 1], [-980, 330, 420, 0.7]] : [[1470, 230, -56, 1.35], [1620, 310, 266, 0.8], [1260, 350, -364, 0.6], [-1370, 290, -460, 1.1]]) {
       const add = (g: BufferGeometry, tint: string) => city.push(paint(g.scale(size, size, size).translate(cx, cy, cz), tint));
       add(new SphereGeometry(110, 36, 14).scale(1, 0.2, 1), palette.white);
       add(new CylinderGeometry(116, 116, 7, 40), palette.metal);
@@ -456,6 +499,9 @@ export class Scenery {
     }
     this.group.add(new Mesh(merge(city), toy({ roughness: 0.6 })), glows(new Mesh(merge(lift), new MeshBasicMaterial({ vertexColors: true }))));
 
+  }
+
+  private addDome() {
     // The half-sunken research dome, in the lagoon beside the boardwalk.
     const dome: BufferGeometry[] = [paint(new TorusGeometry(17, 1.3, 10, 48).rotateX(Math.PI / 2).translate(0, 0.6, 0), palette.white)];
     for (let i = 0; i < 6; i++) {
@@ -473,30 +519,6 @@ export class Scenery {
       mesh.rotation.z = 0.09;
     }
     this.group.add(glass, core);
-  }
-
-  private addClouds() {
-    const random = seeded(3);
-    const puffs: BufferGeometry[] = [];
-    for (let i = 0; i < 8; i++) puffs.push(new SphereGeometry(10 + random() * 9 + 9 * Math.sin((i / 7) * Math.PI), 14, 10).scale(1.15, 0.8, 1).translate((i - 3.5) * 13, 7 * Math.sin((i / 7) * Math.PI) + random() * 5, (random() - 0.5) * 24));
-    const g = merge(puffs);
-    paint(g, '#ffffff');
-    const p = g.attributes.position;
-    const c = new Color();
-    for (let i = 0; i < p.count; i++) {
-      c.set('#e6b9a4').lerp(new Color('#fff3e2'), Math.min(1, Math.max(0, (p.getY(i) + 9) / 20)));
-      g.attributes.color.setXYZ(i, c.r, c.g, c.b);
-    }
-    const mesh = new InstancedMesh(g, new MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }), 15);
-    for (let i = 0; i < 15; i++) {
-      const a = (i / 15) * Math.PI * 2 + random() * 0.3;
-      const r = (560 + random() * 420) * SIZE;
-      const s = 1.2 + random() * 1.7;
-      mesh.setMatrixAt(i, new Matrix4().makeRotationY(-a + Math.PI / 2).scale(new Vector3(s, s, s)).setPosition(Math.cos(a) * r, 210 + random() * 170, Math.sin(a) * r));
-    }
-    mesh.frustumCulled = false;
-    this.group.add(mesh);
-    return mesh;
   }
 
   private addCapsules() {
@@ -536,7 +558,7 @@ export class ContactShadows {
   private p = new Vector3();
   private s = new Vector3();
 
-  constructor(private track: CoralRun, private moving = 10) {
+  constructor(private track: Track, private moving = 10) {
     const still: [number, number, number][] = [
       ...track.palms.map((p): [number, number, number] => [p.x, p.z, 1.5 * p.scale]),
       ...track.rocks.map((p): [number, number, number] => [p.x, p.z, 1.55 * p.scale]),

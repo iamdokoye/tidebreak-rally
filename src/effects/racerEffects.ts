@@ -3,7 +3,7 @@ import { config, dimensions } from '../config';
 import { clamp } from '../core/math';
 import type { Vehicle } from '../physics/vehicle';
 import { chargeColors, color, palette } from '../render/palette';
-import type { CoralRun } from '../track/coralRun';
+import type { Track } from '../track/track';
 import { Particles } from './particles';
 
 const spread = () => Math.random() - 0.5;
@@ -26,13 +26,13 @@ export class RacerEffects {
   );
   private rings = Array.from({ length: RIPPLES }, () => ({ x: 0, z: 0, age: 9 }));
   private nextRing = 0;
-  private state: { dust: number; spark: number; ring: number; landings: number; level: number }[];
+  private state: { dust: number; spark: number; ring: number; landings: number; hops: number; level: number }[];
   private m = new Matrix4();
   /** Share of full particle counts, from the quality level. */
   amount = 1;
 
-  constructor(private vehicles: Vehicle[], private track: CoralRun) {
-    this.state = vehicles.map((v) => ({ dust: 0, spark: 0, ring: 0, landings: v.landings, level: 1 }));
+  constructor(private vehicles: Vehicle[], private track: Track) {
+    this.state = vehicles.map((v) => ({ dust: 0, spark: 0, ring: 0, landings: v.landings, hops: v.hops, level: 1 }));
     this.ripples.frustumCulled = false;
     this.ripples.renderOrder = 2;
     this.group.add(this.dust.points, this.tails.points, this.sparks.points, this.ripples);
@@ -63,9 +63,10 @@ export class RacerEffects {
     const speed = v.velocity.length();
     const slide = clamp(Math.abs(v.slipAngle) / 0.5, 0, 1) * clamp(speed / 12, 0, 1);
     const wet = v.surface === 'water' || v.current.position.y - v.rideHeight < dimensions.waterLevel - 0.02;
-    if (v.landings !== s.landings) {
+    if (v.landings !== s.landings || v.hops !== s.hops) {
+      const hard = v.hops !== s.hops ? 0.6 : clamp(v.landingSpeed / 11, 0, 1);
       s.landings = v.landings;
-      const hard = clamp(v.landingSpeed / 11, 0, 1);
+      s.hops = v.hops;
       for (const wheel of v.wheels) {
         for (let i = 0; i < hard * 13 * near; i++) {
           if (wet) this.throw(v, wheel.contact, SPRAY, 2 + hard * 2, 0.55);
@@ -74,15 +75,15 @@ export class RacerEffects {
       }
     }
     if (v.groundedWheels > 0 && speed > 3) {
-      const loose = { packed: 1, deep: 2.4, wet: 0.5, metal: 0.12, water: 2 }[v.surface];
-      s.dust += config.effects.dustRate * dt * near * (0.3 * clamp(speed / 20, 0, 1) + slide * 1.4 + (v.boost.active ? 0.5 : 0)) * loose;
+      const loose = { packed: 1, deep: 2.4, wet: 0.5, metal: 0.12, water: 2, asphalt: 0.16 }[v.surface];
+      s.dust += config.effects.dustRate * dt * near * (0.3 * clamp(speed / 20, 0, 1) + slide * 1.4 + v.boost.power * 0.5) * loose;
       for (; s.dust >= 1; s.dust--) {
         const wheel = v.wheels[Math.random() < 0.5 ? 2 : 3];
         if (!wheel.grounded) continue;
         if (wet) this.throw(v, wheel.contact, SPRAY, 1 + speed * 0.05, 0.5);
         else {
           this.puff(v, wheel.contact, v.surface === 'wet' ? DAMP : DUST, 1 + slide * 1.2, 0.2 + slide * 0.28);
-          if (v.surface !== 'metal' && speed > 14 && Math.random() < 0.6) this.throw(v, wheel.contact, v.surface === 'wet' ? DAMP : DUST, 0.7 + speed * 0.03, 0.75);
+          if (v.surface !== 'metal' && v.surface !== 'asphalt' && speed > 14 && Math.random() < 0.6) this.throw(v, wheel.contact, v.surface === 'wet' ? DAMP : DUST, 0.7 + speed * 0.03, 0.75);
         }
       }
       if (wet) {

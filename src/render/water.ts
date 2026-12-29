@@ -1,24 +1,24 @@
 import { DataTexture, DataUtils, HalfFloatType, LinearFilter, Mesh, PlaneGeometry, RGFormat, ShaderMaterial, Vector2 } from 'three';
 import { dimensions } from '../config';
-import { BOUNDS, type CoralRun } from '../track/coralRun';
-import { color, palette } from './palette';
+import type { Track } from '../track/track';
+import { color } from './palette';
+import type { Theme } from './themes';
 import { openness } from './ground';
-import { FOG, SUN } from './stage';
 
 /** The sea and the cave pools. Reads the island's heights, so depth colour and foam follow the real shoreline. */
 export class Water {
   readonly mesh: Mesh<PlaneGeometry, ShaderMaterial>;
 
-  constructor(track: CoralRun) {
+  constructor(track: Track, theme: Theme) {
     // Red: land height. Green: how much sky is overhead, so pools in the cave stay dark.
     const data = new Uint16Array(track.heights.length * 2);
     const m = track.main;
     track.heights.forEach((h, i) => {
-      const x = BOUNDS.minX + (i % track.cols) * BOUNDS.cell;
-      const z = BOUNDS.minZ + Math.floor(i / track.cols) * BOUNDS.cell;
+      const x = track.bounds.minX + (i % track.cols) * track.bounds.cell;
+      const z = track.bounds.minZ + Math.floor(i / track.cols) * track.bounds.cell;
       let open = 1;
-      if (x < -160 && x > -320 && z < 40 && z > -180) {
-        const near = m.nearest(x, z);
+      const near = track.nearestTo(x, z);
+      if (m.roof[near] === 2) {
         if (Math.hypot(m.x[near] - x, m.z[near] - z) < m.half[near] + 5) open = openness(m, near);
       }
       data[i * 2] = DataUtils.toHalfFloat(h);
@@ -32,15 +32,15 @@ export class Water {
       uniforms: {
         time: { value: 0 },
         heights: { value: heights },
-        origin: { value: new Vector2(BOUNDS.minX, BOUNDS.minZ) },
+        origin: { value: new Vector2(track.bounds.minX, track.bounds.minZ) },
         grid: { value: new Vector2(track.cols, track.rows) },
-        shallow: { value: color(palette.waterShallow) },
-        deep: { value: color(palette.waterDeep) },
-        horizon: { value: color(palette.haze) },
-        warm: { value: color(palette.skyHorizon) },
-        sky: { value: color(palette.skyTop) },
-        sunColor: { value: color(palette.sun) },
-        sunDirection: { value: SUN },
+        shallow: { value: color(theme.water.shallow) },
+        deep: { value: color(theme.water.deep) },
+        horizon: { value: color(theme.sky.haze) },
+        warm: { value: color(theme.sky.warm) },
+        sky: { value: color(theme.sky.top) },
+        sunColor: { value: color(theme.sunColor) },
+        sunDirection: { value: theme.sun },
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorld;
@@ -70,7 +70,7 @@ export class Water {
           float calm = exp(-dist * 0.006); // waves average out far away
           vec2 s = slope(vWorld.xz) * mix(0.25, 1.0, calm);
           vec3 n = normalize(vec3(-s.x, 1.0, -s.y));
-          vec2 uv = ((vWorld.xz - origin) / ${BOUNDS.cell.toFixed(1)} + 0.5) / grid;
+          vec2 uv = ((vWorld.xz - origin) / ${track.bounds.cell.toFixed(1)} + 0.5) / grid;
           vec2 land = texture2D(heights, clamp(uv, 0.0, 1.0)).rg;
           float depth = ${dimensions.waterLevel.toFixed(2)} - land.r;
 
@@ -92,7 +92,7 @@ export class Water {
           float alpha = max(mix(0.35, 0.97, smoothstep(0.0, 2.8, depth)), foam * 0.9);
           c *= mix(vec3(0.10, 0.13, 0.17), vec3(1.0), land.g);
           alpha *= mix(0.75, 1.0, land.g);
-          float haze = smoothstep(${FOG.near.toFixed(1)}, ${FOG.far.toFixed(1)}, dist);
+          float haze = smoothstep(${theme.fog.near.toFixed(1)}, ${theme.fog.far.toFixed(1)}, dist);
           gl_FragColor = vec4(mix(c, horizon, haze), max(alpha, haze));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>

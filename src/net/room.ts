@@ -1,21 +1,56 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { cleanRules, defaultRules, MODES, type Rules } from '../race/rules';
-import type { CoralRun } from '../track/coralRun';
-import { applyTuning, changes, restoreTuning } from '../ui/debugPanel';
+import { trackFor } from '../track/maps';
+import { applyTuning, changes, restoreTuning, tunable } from '../ui/debugPanel';
 import { GuestGame, HostGame } from './games';
-import { cleanPlayer, type Link, type Message, type Player } from './protocol';
+import { cleanPlayer, cleanSeat, decode, encodeInputs, encodeSnap, SEATS, type Link, type Message, type Player, type Seat } from './protocol';
 
 /** No I, L or O, which are easy to misread. */
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
-const PREFIX = 'tidebreak-rally-1-';
+const PREFIX = 'tidebreak-rally-3-';
 const TIMEOUT = 5000;
+/** How long someone may take to connect before the lobby stops expecting them. */
+const PATIENCE = 15000;
+
+/**
+ * How two browsers find a way to each other. STUN tells each its public address. When neither network lets the
+ * other in, as on much mobile data, only a relay (TURN) helps. `relay/worker.js` hands out passes to one, and its
+ * address is set at build time. Only one of the two players needs the relay for the connection to work.
+ */
+const env = import.meta.env;
+const STUN: RTCIceServer = { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] };
+const PASS_LIFE = 3 * 3600_000;
+let pass: { servers: RTCIceServer[]; until: number } | null = null;
+
+export async function iceServers(now = Date.now()): Promise<RTCIceServer[]> {
+  if (!env.VITE_RELAY_URL) return [STUN];
+  if (pass && pass.until > now) return pass.servers;
+  try {
+    const reply = await fetch(env.VITE_RELAY_URL, { signal: AbortSignal.timeout(4000) });
+    const { iceServers: list } = (await reply.json()) as { iceServers: RTCIceServer[] };
+    if (!reply.ok || !Array.isArray(list)) throw new Error('No relay pass');
+    pass = { servers: [STUN, ...list.filter((s) => s.credential)], until: now + PASS_LIFE };
+    return pass.servers;
+  } catch {
+    return [STUN]; // most pairs still connect without it
+  }
+}
+/** `?relayonly` on the dev server refuses every direct route, to prove the relay works. */
+const iceTransportPolicy = env.DEV && new URLSearchParams(location.search).has('relayonly') ? 'relay' : 'all';
 
 export const makeCode = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => LETTERS[n % LETTERS.length]).join('');
 export const cleanCode = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-export const shareLink = (code: string) => `${location.origin}${location.pathname}#${code}`;
+
+export interface Lobby {
+  players: Seat[];
+  /** People whose connection is still being made. */
+  connecting: number;
+  /** A race is on that some of them are not in. */
+  racing: boolean;
+}
 
 export interface RoomEvents {
-  onLobby: (players: Player[], rules: Rules) => void;
+  onLobby: (lobby: Lobby) => void;
   onStart: () => void;
   /** Back to the lobby or menu, with a reason to show. */
   onEnd: (reason: string) => void;
@@ -24,53 +59,64 @@ export interface RoomEvents {
   onTrouble: (text: string | null) => void;
 }
 
-/** Two data channels made to look like one: a strictly ordered one, and a fast one for moment-to-moment state. */
+/**
+ * Two channels over one connection: a strictly ordered one, and a fast one for moment-to-moment state,
+ * where a lost message is skipped instead of holding up the newer ones behind it.
+ */
 class PeerLink implements Link {
   onMessage: (m: Message) => void = () => {};
   onClose: () => void = () => {};
-  private live: DataConnection | null = null;
+  /** Which racer the other end is, for the size of what it is sent. */
+  racer = 0;
+  private live: RTCDataChannel | null = null;
   private closed = false;
   private heard = Date.now();
   private timer: number;
 
   constructor(private main: DataConnection) {
-    this.listen(main);
+    main.on('data', (data) => {
+      this.heard = Date.now();
+      const m = data as Message;
+      if (m && typeof m === 'object' && typeof m.t === 'string' && m.t !== 'ping') this.onMessage(m);
+    });
+    main.on('close', () => this.end());
+    main.on('error', () => this.end());
+    // Agreed in advance on both sides, so it needs no second connection to be set up.
+    this.live = main.peerConnection.createDataChannel('live', { negotiated: true, id: 100, ordered: false, maxRetransmits: 0 });
+    this.live.binaryType = 'arraybuffer';
+    this.live.onmessage = ({ data }) => {
+      this.heard = Date.now();
+      const m = data instanceof ArrayBuffer ? decode(data) : null;
+      if (m) this.onMessage(m);
+    };
     this.timer = window.setInterval(() => {
       this.send({ t: 'ping' });
       if (Date.now() - this.heard > TIMEOUT) this.end();
     }, 1000);
   }
 
-  attach(live: DataConnection) {
-    this.live = live;
-    this.listen(live);
-  }
-
-  private listen(c: DataConnection) {
-    c.on('data', (data) => {
-      this.heard = Date.now();
-      const m = data as Message;
-      if (m && typeof m === 'object' && typeof m.t === 'string' && m.t !== 'ping') this.onMessage(m);
-    });
-    if (c === this.main) {
-      c.on('close', () => this.end());
-      c.on('error', () => this.end());
-    }
+  /** Heard from in the last moments. */
+  get lively() {
+    return !this.closed && Date.now() - this.heard < 2500;
   }
 
   send(m: Message, live = false) {
-    const c = live && this.live?.open ? this.live : this.main;
+    if (!live) {
+      if (this.main.open) this.main.send(m);
+      return;
+    }
     // Skip a stale snapshot instead of letting a slow connection fall further behind.
-    if (live && (c.dataChannel?.bufferedAmount ?? 0) > 64_000) return;
-    if (c.open) c.send(m);
+    if (this.live?.readyState !== 'open' || this.live.bufferedAmount > 8_000) return;
+    if (m.t === 'snap') this.live.send(encodeSnap(m, this.racer));
+    else if (m.t === 'input') this.live.send(encodeInputs(m));
   }
 
   private end() {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
-    this.main.close();
     this.live?.close();
+    this.main.close();
     this.onClose();
   }
 
@@ -89,20 +135,34 @@ class PeerLink implements Link {
 
 const describe = (error: { type?: string }) => {
   switch (error.type) {
-    case 'peer-unavailable': return 'No room with that code. Check it and try again.';
+    case 'peer-unavailable': return 'No room answers to that code. Check it, and that the host still has the game open.';
+    case 'blocked': return 'Found the room, but one of your networks blocks direct play. Try the same Wi-Fi, or switch between Wi-Fi and mobile data.';
+    case 'full': return 'That room is full.';
     case 'browser-incompatible': return 'This browser cannot play online.';
     case 'network': case 'server-error': case 'socket-error': case 'socket-closed': return 'Could not reach the matchmaking server. Check your connection.';
     default: return 'The connection failed. Try again.';
   }
 };
 
-const connectPeer = (id?: string) =>
-  new Promise<Peer>((resolve, reject) => {
-    const peer = id ? new Peer(id, { debug: 0 }) : new Peer({ debug: 0 });
-    const timer = setTimeout(() => (peer.destroy(), reject({ type: 'network' })), 8000);
-    peer.once('open', () => (clearTimeout(timer), resolve(peer)));
-    peer.once('error', (e) => (clearTimeout(timer), peer.destroy(), reject(e)));
+const connectPeer = async (id?: string) => {
+  const options = { debug: 0, config: { iceServers: await iceServers(), iceTransportPolicy } };
+  return new Promise<Peer>((resolve, reject) => {
+    const peer = id ? new Peer(id, options) : new Peer(options);
+    const failed = (e: { type?: string }) => {
+      clearTimeout(timer);
+      peer.destroy();
+      reject(e);
+    };
+    const timer = setTimeout(() => failed({ type: 'network' }), 8000);
+    peer.once('error', failed);
+    peer.once('open', () => {
+      clearTimeout(timer);
+      // From here on an error is a hiccup to recover from. Left in place, this would close the room at the first one.
+      peer.off('error', failed);
+      resolve(peer);
+    });
   });
+};
 
 /** The free matchmaking server drops the odd connection, so try a few times before giving up. */
 async function openPeer(id?: string) {
@@ -117,101 +177,151 @@ async function openPeer(id?: string) {
   }
 }
 
+/** Stay findable: the matchmaker forgets a page that slept, as phones do while the code is being sent to a friend. */
+function stayListed(peer: Peer) {
+  const again = () => {
+    if (peer.disconnected && !peer.destroyed) peer.reconnect();
+  };
+  peer.on('disconnected', () => setTimeout(again, 1500));
+  const awake = () => document.hidden || again();
+  document.addEventListener('visibilitychange', awake);
+  window.addEventListener('online', again);
+  peer.on('close', () => {
+    document.removeEventListener('visibilitychange', awake);
+    window.removeEventListener('online', again);
+  });
+}
+
+interface Member {
+  player: Player;
+  /** Null while they are cut off; their seat is held during a race. */
+  link: PeerLink | null;
+  load: number;
+}
+
 /** The player who made the room. Their browser runs the race. */
 export class HostRoom {
   readonly hosting = true;
   game: HostGame | null = null;
-  guest: Player | null = null;
-  private link: PeerLink | null = null;
+  private guests = new Map<string, Member>();
+  private arriving = new Set<DataConnection>();
+  private load = 1;
 
-  private constructor(readonly code: string, private peer: Peer, private track: CoralRun, public me: Player, public rules: Rules, private events: RoomEvents) {
+  private constructor(readonly code: string, private peer: Peer, public me: Player, public rules: Rules, private events: RoomEvents) {
     peer.on('connection', (c) => this.accept(c));
     // Losing the matchmaker does not touch a running race, but new or returning players need it.
-    peer.on('disconnected', () => setTimeout(() => !peer.destroyed && peer.reconnect(), 1500));
+    stayListed(peer);
     peer.on('error', () => {});
   }
 
-  static async open(track: CoralRun, me: Player, rules: Rules, events: RoomEvents) {
+  static async open(me: Player, rules: Rules, events: RoomEvents) {
     for (let tries = 0; ; tries++) {
       const code = makeCode();
       try {
-        return new HostRoom(code, await openPeer(PREFIX + code), track, me, rules, events);
+        return new HostRoom(code, await openPeer(PREFIX + code), me, rules, events);
       } catch (e) {
         if ((e as { type?: string }).type !== 'unavailable-id' || tries > 4) throw new Error(describe(e as { type?: string }));
       }
     }
   }
 
-  get guestHere() {
-    return !!this.link;
+  /** Guests connected right now. */
+  get company() {
+    return [...this.guests.values()].filter((g) => g.link).length;
   }
 
-  get players() {
-    if (!this.guest) return [this.me];
-    // Two friends who both left the name blank still need telling apart.
-    const same = this.guest.name === this.me.name;
-    return [this.me, same ? { ...this.guest, name: `${this.guest.name.slice(0, 10)} 2` } : this.guest];
+  get players(): Seat[] {
+    const seats: Seat[] = [{ ...this.me, load: this.load }];
+    for (const { player, link, load } of this.guests.values()) {
+      // Friends who left the name blank still need telling apart.
+      let name = player.name;
+      for (let n = 2; seats.some((s) => s.name === name); n++) name = `${player.name.slice(0, 10)} ${n}`;
+      seats.push({ ...player, name, load: link ? load : -1 });
+    }
+    return seats;
+  }
+
+  get lobby(): Lobby {
+    return { players: this.players, connecting: this.arriving.size, racing: !!this.game };
   }
 
   private accept(c: DataConnection) {
-    if (c.label === 'live') {
-      c.on('open', () => (this.link && c.peer === this.linkPeer ? this.link.attach(c) : c.close()));
-      return;
-    }
+    this.arriving.add(c);
+    this.tell();
+    const arrived = () => this.arriving.delete(c) && this.tell();
+    setTimeout(arrived, PATIENCE);
+    c.on('close', arrived);
+    c.on('error', arrived);
     c.on('open', () => {
       const link = new PeerLink(c);
-      link.onMessage = (m) => m.t === 'hello' && this.seat(link, c.peer, cleanPlayer(m.player));
+      link.onClose = arrived;
+      link.onMessage = (m) => {
+        if (m.t !== 'hello') return;
+        this.arriving.delete(c);
+        this.seat(link, cleanPlayer(m.player), m.back === true);
+      };
     });
   }
-  private linkPeer = '';
 
-  private seat(link: PeerLink, peer: string, player: Player) {
-    if (player.id === this.me.id) player.id += '2';
-    // One seat. It is held for the same player during a race, and free to anyone in the lobby.
-    const taken = this.guest && this.guest.id !== player.id && (this.link || this.game);
-    if (taken) {
+  private seat(link: PeerLink, player: Player, back: boolean) {
+    // A copied browser tab carries the same id. A dropped player's old link has gone quiet, or they say so.
+    while (player.id === this.me.id || (!back && this.guests.get(player.id)?.link?.lively)) player.id += '2';
+    const known = this.guests.get(player.id);
+    if (!known && this.guests.size >= SEATS - 1) {
       link.send({ t: 'full' });
       link.close();
-      return;
+      return this.tell();
     }
-    const returning = this.guest?.id === player.id;
-    if (this.link !== link) this.link?.drop();
-    this.link = link;
-    this.linkPeer = peer;
-    this.guest = player;
-    link.onMessage = (m) => this.link === link && this.receive(m);
-    link.onClose = () => this.link === link && this.lost();
+    const { id } = player;
+    known?.link?.drop();
+    const member: Member = { player, link, load: 0 };
+    this.guests.set(id, member);
+    const current = () => this.guests.get(id)?.link === link;
+    link.onMessage = (m) => current() && this.receive(id, m);
+    link.onClose = () => current() && this.lost(id);
     this.tell();
-    if (this.game && returning) {
-      this.game.connect(player.id, link);
-      this.events.onNotice(`${player.name} is back`);
-    } else {
-      this.events.onNotice(`${player.name} joined`);
-    }
+    if (this.game?.has(id)) this.enter(id, link);
+    this.events.onNotice(`${this.nameOf(id)} ${known ? 'is back' : 'joined'}`);
   }
 
-  private receive(m: Message) {
+  private nameOf(id: string) {
+    return this.players.find((p) => p.id === id)?.name ?? 'A player';
+  }
+
+  private enter(id: string, link: PeerLink) {
+    link.racer = this.game!.race.racers.findIndex((r) => r.player === id);
+    this.game!.connect(id, link);
+  }
+
+  private receive(id: string, m: Message) {
+    const guest = this.guests.get(id)!;
     if (m.t === 'hello') {
-      this.guest = { ...cleanPlayer(m.player), id: this.guest!.id };
+      guest.player = { ...cleanPlayer(m.player), id };
       this.tell();
-    } else if (m.t === 'again') this.events.onNotice(`${this.guest?.name} wants a rematch`);
-    else if (m.t === 'bye') this.lost(true);
-    else this.game?.receive(m);
+    } else if (m.t === 'load') {
+      guest.load = cleanSeat({ load: m.share }).load;
+      this.tell();
+    } else if (m.t === 'again') this.events.onNotice(`${this.nameOf(id)} wants a rematch`);
+    else if (m.t === 'bye') this.lost(id, true);
+    else this.game?.receive(id, m);
   }
 
-  private lost(left = false) {
-    const name = this.guest?.name ?? 'Your friend';
-    if (left) this.link?.close();
-    this.link = null;
-    this.game?.disconnect();
-    if (!this.game) this.guest = null;
-    this.events.onNotice(this.game ? `${name} ${left ? 'left' : 'lost connection'}. The computer is driving for them` : `${name} left`);
+  private lost(id: string, left = false) {
+    const name = this.nameOf(id);
+    const guest = this.guests.get(id)!;
+    if (left) guest.link?.close();
+    guest.link = null;
+    const driving = this.game?.has(id);
+    this.game?.disconnect(id);
+    if (!driving) this.guests.delete(id);
+    this.events.onNotice(driving ? `${name} ${left ? 'left' : 'lost connection'}. The computer is driving for them` : `${name} left`);
     this.tell();
   }
 
   private tell() {
-    this.link?.send({ t: 'lobby', players: this.players, rules: this.rules, racing: !!this.game });
-    this.events.onLobby(this.players, this.rules);
+    const { lobby } = this;
+    for (const { link } of this.guests.values()) link?.send({ t: 'lobby', rules: this.rules, ...lobby });
+    this.events.onLobby(lobby);
   }
 
   /** New look or name from the lobby. */
@@ -220,58 +330,88 @@ export class HostRoom {
     this.tell();
   }
 
+  /** How far this browser is with loading, for everyone's lobby. */
+  setLoad(share: number) {
+    if (!worthTelling(this.load, share)) return;
+    this.load = share;
+    this.tell();
+  }
+
   setRules(rules: Rules) {
     this.rules = rules;
     this.tell();
   }
 
-  /** A duel needs two. */
+  /** Versus needs two. */
   get canStart() {
-    return (this.link ? 2 : 1) >= MODES[this.rules.mode].players;
+    return this.company + 1 >= MODES[this.rules.mode].players;
   }
 
-  /** Start, or start again. */
+  /** Those who never came back give up their seats. */
+  private clear() {
+    for (const [id, { link }] of this.guests) if (!link) this.guests.delete(id);
+  }
+
+  /** Start, or start again, with everyone in the room. */
   start() {
     if (!this.canStart) return null;
-    if (this.guest && !this.link) this.guest = null; // never came back
-    this.game = new HostGame(this.track, this.players, changes(), { ...this.rules });
-    if (this.guest && this.link) this.game.connect(this.guest.id, this.link);
+    this.clear();
+    this.load = 0;
+    for (const guest of this.guests.values()) guest.load = 0;
+    this.game = new HostGame(trackFor(this.rules.map), this.players, changes(), { ...this.rules });
+    for (const [id, { link }] of this.guests) this.enter(id, link!);
     this.events.onStart();
+    this.tell();
     return this.game;
   }
 
   toLobby() {
     this.game = null;
-    if (!this.link) this.guest = null;
-    this.link?.send({ t: 'menu' });
+    this.clear();
+    for (const { link } of this.guests.values()) link?.send({ t: 'menu' });
     this.tell();
   }
 
   leave() {
-    this.link?.close();
+    for (const { link } of this.guests.values()) link?.close();
     setTimeout(() => this.peer.destroy(), 250);
   }
 }
 
-/** The player who joined with a code. */
+const worthTelling = (was: number, now: number) => now !== was && (now >= 1 || now < was || now - was >= 0.1);
+
+/** A player who joined with a code. */
 export class GuestRoom {
   readonly hosting = false;
   rules = defaultRules();
   game: GuestGame | null = null;
   private link: PeerLink | null = null;
   private left = false;
+  private load = 0;
+  private been = false;
 
-  private constructor(readonly code: string, private peer: Peer, private track: CoralRun, public me: Player, private events: RoomEvents) {
-    peer.on('disconnected', () => setTimeout(() => !peer.destroyed && peer.reconnect(), 1500));
+  private constructor(readonly code: string, private peer: Peer, public me: Player, private events: RoomEvents) {
+    stayListed(peer);
+    peer.on('error', () => {});
   }
 
-  static async join(code: string, track: CoralRun, me: Player, events: RoomEvents) {
+  static async join(code: string, me: Player, events: RoomEvents, onTry: (text: string) => void = () => {}) {
     let peer: Peer | null = null;
     try {
       peer = await openPeer();
-      const room = new GuestRoom(code, peer, track, me, events);
-      await room.connect();
-      return room;
+      const room = new GuestRoom(code, peer, me, events);
+      const start = Date.now();
+      for (;;) {
+        try {
+          await room.connect();
+          return room;
+        } catch (e) {
+          // The host may be in another app, sending the code. They are findable again once they look back.
+          if ((e as { type?: string }).type !== 'peer-unavailable' || Date.now() - start > 18000) throw e;
+          onTry(`Waiting for the host of ${code}…`);
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
     } catch (e) {
       peer?.destroy();
       throw e instanceof Error && !('type' in e) ? e : new Error(describe(e as { type?: string }));
@@ -281,31 +421,40 @@ export class GuestRoom {
   private connect() {
     return new Promise<void>((resolve, reject) => {
       const { peer } = this;
-      const id = PREFIX + this.code;
-      const main = peer.connect(id, { reliable: true, serialization: 'json', label: 'main' });
+      const main = peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json', label: 'main' });
+      if (!main) return reject({ type: 'network' });
+      let settled = false;
+      const settle = () => {
+        settled = true;
+        clearTimeout(timer);
+        peer.off('error', fail);
+      };
       const fail = (e: { type?: string }) => {
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        peer.off('error', fail);
-        reject(e);
+        settle();
+        // The host answered, so it is the way between the two networks that failed.
+        const answered = !!main.peerConnection?.remoteDescription;
+        main.close();
+        reject(answered ? { type: 'blocked' } : e);
       };
-      const timer = setTimeout(() => (main.close(), fail({ type: 'timeout' })), 10000);
-      let settled = false;
+      const late = () => fail({ type: 'peer-unavailable' });
+      // A host who is there answers in a moment; finding a way between the networks can take longer.
+      let timer = setTimeout(() => {
+        if (main.peerConnection?.remoteDescription) timer = setTimeout(late, 8000);
+        else late();
+      }, 4000);
       peer.on('error', fail);
+      main.on('error', fail);
       main.on('open', () => {
         if (settled) return main.close(); // too late, another try is under way
-        settled = true;
-        clearTimeout(timer);
-        peer.off('error', fail);
-        peer.on('error', () => {});
+        settle();
         const link = new PeerLink(main);
         this.link = link;
         link.onMessage = (m) => this.link === link && this.receive(m);
         link.onClose = () => void (this.link === link && this.lost());
-        link.send({ t: 'hello', player: this.me });
-        const live = peer.connect(id, { reliable: false, serialization: 'json', label: 'live' });
-        live.on('open', () => link.attach(live));
+        link.send({ t: 'hello', player: this.me, back: this.been });
+        link.send({ t: 'load', share: this.load });
+        this.been = true;
         resolve();
       });
     });
@@ -313,11 +462,16 @@ export class GuestRoom {
 
   private receive(m: Message) {
     switch (m.t) {
-      case 'lobby': this.events.onLobby(m.players.map(cleanPlayer), (this.rules = cleanRules(m.rules))); break;
+      case 'lobby':
+        if (!Array.isArray(m.players)) return;
+        this.rules = cleanRules(m.rules);
+        this.events.onLobby({ players: m.players.slice(0, SEATS).map(cleanSeat), connecting: Number(m.connecting) || 0, racing: m.racing === true });
+        break;
       case 'full': this.finish('That room is full.'); break;
       case 'start':
-        applyTuning(m.tuning);
-        this.game = new GuestGame(this.track, m, this.link!);
+        if (tunable) applyTuning(m.tuning);
+        this.load = 0;
+        this.game = new GuestGame(trackFor(cleanRules(m.rules).map), m, this.link!);
         this.events.onTrouble(null);
         this.events.onStart();
         break;
@@ -325,6 +479,12 @@ export class GuestRoom {
       case 'bye': this.finish('The host closed the room.'); break;
       default: this.game?.receive(m);
     }
+  }
+
+  setLoad(share: number) {
+    if (!worthTelling(this.load, share)) return;
+    this.load = share;
+    this.link?.send({ t: 'load', share });
   }
 
   /** Dropped: keep trying for half a minute, since the host holds the seat. */

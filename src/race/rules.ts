@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { MAPS, type MapId } from '../track/maps';
 
 /** How good the computer drivers are. */
 export const LEVELS = {
@@ -10,17 +11,18 @@ export type Level = keyof typeof LEVELS;
 
 /** Ways to race with a friend. A new mode is one more entry here. */
 export const MODES = {
-  coop: { name: 'Co-op', blurb: 'Both of you against the computer. Your items never hurt each other.', computers: true, friends: true, players: 1 },
-  duel: { name: 'Duel', blurb: 'Just the two of you, side by side. First home wins.', computers: false, friends: false, players: 2 },
+  coop: { name: 'Co-op', blurb: 'All of you against the computer. Your items never hurt each other.', computers: true, friends: true, players: 1 },
+  duel: { name: 'Versus', blurb: 'Players only, everyone for themselves. First home wins.', computers: false, friends: false, players: 2 },
 } as const;
 export type Mode = keyof typeof MODES;
 
 export interface Rules {
   mode: Mode;
   level: Level;
+  map: MapId;
 }
 
-export const defaultRules = (): Rules => ({ mode: 'coop', level: 'medium' });
+export const defaultRules = (): Rules => ({ mode: 'coop', level: 'medium', map: 'coral' });
 
 /** Tuning for one level. */
 export const skill = (level: Level) => config[({ easy: 'aiEasy', medium: 'aiMedium', hard: 'aiHard' } as const)[level]];
@@ -32,5 +34,6 @@ export function cleanRules(raw: unknown): Rules {
   return {
     mode: typeof r.mode === 'string' && Object.hasOwn(MODES, r.mode) ? r.mode : base.mode,
     level: typeof r.level === 'string' && Object.hasOwn(LEVELS, r.level) ? r.level : base.level,
+    map: typeof r.map === 'string' && Object.hasOwn(MAPS, r.map) ? r.map : base.map,
   };
 }

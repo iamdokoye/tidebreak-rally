@@ -1,6 +1,6 @@
 import { noInput, type DriveInput } from '../src/input/types';
 import type { Vehicle } from '../src/physics/vehicle';
-import type { CoralRun, GroundHit } from '../src/track/coralRun';
+import type { Track, GroundHit } from '../src/track/track';
 
 export const DT = 1 / 60;
 export const input = (over: Partial<DriveInput> = {}): DriveInput => ({ ...noInput(), ...over });
@@ -27,4 +27,4 @@ export const flat = {
   gridPose: () => ({ x: 0, y: 0.5, z: 0, heading: 0 }),
   collide: () => {},
   pads: [],
-} as unknown as CoralRun;
+} as unknown as Track;

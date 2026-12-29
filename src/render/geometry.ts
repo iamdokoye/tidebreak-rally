@@ -1,5 +1,9 @@
 import { BufferAttribute, BufferGeometry, Color } from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { palette } from './palette';
+
+/** Bare metal and rubber: how rough and how metallic. Anything else keeps its material's own finish. */
+const FINISH: Record<string, [number, number]> = { [palette.metal]: [0.34, 0.85], [palette.steel]: [0.42, 0.8], [palette.carbon]: [0.38, 0.35], [palette.rubber]: [0.92, 0], [palette.dark]: [0.62, 0.1] };
 
 /** Give a whole geometry one vertex colour, so differently coloured parts can merge into one draw. */
 export function paint(geometry: BufferGeometry, hex: string, power = 1): BufferGeometry {
@@ -8,8 +12,15 @@ export function paint(geometry: BufferGeometry, hex: string, power = 1): BufferG
   const colors = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) c.toArray(colors, i * 3);
   geometry.setAttribute('color', new BufferAttribute(colors, 3));
+  if (FINISH[hex]) finish(geometry, FINISH[hex]);
   return geometry;
 }
+
+const finish = (geometry: BufferGeometry, [rough, metal]: [number, number]) => {
+  const values = new Float32Array(geometry.attributes.position.count * 2);
+  for (let i = 0; i < values.length; i += 2) values.set([rough, metal], i);
+  geometry.setAttribute('finish', new BufferAttribute(values, 2));
+};
 
 /**
  * Light worked out ahead of time. `r g b` is added glow from nearby lights and
@@ -25,11 +36,13 @@ export function bake(geometry: BufferGeometry, r: number, g: number, b: number, 
 
 export function merge(parts: BufferGeometry[]): BufferGeometry {
   const baked = parts.some((part) => part.attributes.bake);
+  const finished = parts.some((part) => part.attributes.finish);
   const plain = parts.map((part) => {
     if (baked && !part.attributes.bake) bake(part, 0, 0, 0);
+    if (finished && !part.attributes.finish) finish(part, [0, 0]);
     const g = part.index ? part.toNonIndexed() : part;
     for (const name of Object.keys(g.attributes)) {
-      if (!['position', 'normal', 'color', 'bake'].includes(name)) g.deleteAttribute(name);
+      if (!['position', 'normal', 'color', 'bake', 'finish'].includes(name)) g.deleteAttribute(name);
     }
     return g;
   });
