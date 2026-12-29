@@ -1,0 +1,578 @@
+import {
+  AdditiveBlending, BoxGeometry, BufferGeometry, CapsuleGeometry, Color, CylinderGeometry, DoubleSide, Euler, Group, IcosahedronGeometry, InstancedMesh, Matrix4,
+  Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SphereGeometry, TorusGeometry, Vector3, type PerspectiveCamera,
+} from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { damp, seeded } from '../core/math';
+import { SIZE, type CoralRun, type GroundHit, type Place } from '../track/coralRun';
+import type { Ribbon } from '../track/ribbon';
+import { lump, merge, paint } from './geometry';
+import { caveLights, createLand, createRoads, createShell, SEGMENTS, type CaveLight } from './ground';
+import { glows, lamp, toy, wind } from './materials';
+import { color, palette } from './palette';
+import * as props from './props';
+import type { Quality } from './quality';
+import { blobTexture } from './textures';
+import { Water } from './water';
+
+interface Buoy {
+  home: Vector3;
+  push: Vector3;
+  phase: number;
+}
+
+const FLIP = Math.PI;
+
+/** Everything that is not a racer: land, road, sea, structures, props and the far background. */
+export class Scenery {
+  readonly group = new Group();
+  readonly contacts: ContactShadows;
+  private water: Water;
+  private fields: props.PropField[] = [];
+  private buoys: Buoy[] = [];
+  private buoyMeshes: InstancedMesh[];
+  private buoyTints = [palette.coral, palette.cyan].map((c) => color(c).multiplyScalar(1.8));
+  private drones: { home: Vector3; phase: number }[] = [];
+  private droneMeshes: InstancedMesh[];
+  private rotors: InstancedMesh;
+  private turbines: Vector3[] = [];
+  private clouds: InstancedMesh;
+  private capsules: InstancedMesh[];
+  private pads: MeshBasicMaterial;
+  private sinceSort = 1;
+  private forward = new Vector3();
+  private quality!: Quality;
+
+  constructor(private track: CoralRun) {
+    const lights = caveLights(track);
+    this.water = new Water(track);
+    this.group.add(this.water.mesh, createLand(track), createRoads(track, lights));
+    this.addRock(lights);
+    this.addStructures();
+    this.addShip();
+    this.addBackground();
+
+    const random = seeded(5);
+    const beside: Record<'grass' | 'shell' | 'post' | 'coral' | 'cyan', Place[]> = { grass: [], shell: [], post: [], coral: [], cyan: [] };
+    const m = track.main;
+    for (let i = 0; i < m.count; i++) {
+      if (m.walls[i] || m.pier[i]) continue;
+      const put = (list: Place[], beyond: number, scale: number, side = random() < 0.5 ? -1 : 1) => {
+        const v = side * (m.half[i] + beyond);
+        const x = m.x[i] - m.dz[i] * v;
+        const z = m.z[i] + m.dx[i] * v;
+        const spot = track.locate(x, 1000, z);
+        if (spot.beyond < 1.2) return;
+        const y = track.heightAt(x, z);
+        if (y > 0.25) list.push({ x, y: y - 0.03, z, scale, turn: random() * 6.28 });
+      };
+      for (let k = 0; k < 4; k++) put(beside.grass, 2 + random() ** 1.6 * 15, 0.8 + random() * 0.9);
+      if (random() < 0.4) put(beside.shell, 1.6 + random() * 7, 0.8 + random() * 1.2);
+      if (i % 5 === 0 && m.section[i] !== 'grove') put(beside.post, 2.6, 1, i % 10 ? -1 : 1);
+      if (i % 18 === 0) for (const side of [-1, 1]) put(i % 36 ? beside.coral : beside.cyan, 3.3, 1.15, side);
+    }
+    const field = (places: Place[], near: BufferGeometry, far: BufferGeometry | null, sway = 0, options = {}, stone = 0) => {
+      const f = new props.PropField(places, near, far, toy({ side: sway ? DoubleSide : 0, roughness: 0.85 }, undefined, sway, stone), options);
+      f.addTo(this.group);
+      this.fields.push(f);
+    };
+    field(track.palms, props.palm(true), props.palm(false), 0.022);
+    field(track.rocks, props.rock(true), props.rock(false), 0, {}, 1.3);
+    field(track.huts, props.hut(), null);
+    field(track.crates, props.crate(), null, 0, { reach: 180 });
+    field(beside.grass, props.grass(), null, 0.16, { reach: 75, shadow: false });
+    field(beside.shell, props.shell(), null, 0, { reach: 55, shadow: false });
+    field(beside.post, props.post(), null, 0, { reach: 140 });
+    field(beside.coral, props.banner(palette.coral), null, 0.05, { reach: 230 });
+    field(beside.cyan, props.banner('#28b7b5'), null, 0.05, { reach: 230 });
+
+    for (let i = 0; i < m.count; i += 13) {
+      if (m.walls[i] || m.pier[i] || m.gap[i]) continue;
+      for (const side of [-1, 1]) {
+        const v = side * (m.half[i] + 1.5);
+        const x = m.x[i] - m.dz[i] * v;
+        const z = m.z[i] + m.dx[i] * v;
+        if (track.locate(x, 1000, z).beyond > 1) this.buoys.push({ home: new Vector3(x, track.heightAt(x, z) + 1.15, z), push: new Vector3(), phase: i * 0.7 + side });
+      }
+    }
+    // The light band and the lift ring are the powered parts, so only they glow.
+    this.buoyMeshes = this.movers(props.buoy(), props.buoyGlow(), this.buoys.length);
+    this.buoys.forEach((_, i) => this.buoyMeshes[1].setColorAt(i, color(i % 2 ? palette.cyan : palette.coral).multiplyScalar(1.8)));
+
+    for (let i = 20; i < m.count; i += 46) {
+      const v = (i % 4 < 2 ? 1 : -1) * (m.half[i] + 4 + random() * 5);
+      const x = m.x[i] - m.dz[i] * v;
+      const z = m.z[i] + m.dx[i] * v;
+      if (m.section[i] !== 'tunnel' && m.section[i] !== 'cave') this.drones.push({ home: new Vector3(x, m.y[i] + 5.5 + random() * 3, z), phase: random() * 9 });
+    }
+    this.droneMeshes = this.movers(props.drone(), props.droneGlow(), this.drones.length);
+    this.drones.forEach((_, i) => this.droneMeshes[1].setColorAt(i, color(palette.cyan).multiplyScalar(1.7)));
+
+    const { tower, rotor } = props.turbine();
+    for (const [x, z] of [[470, 150], [500, 40], [520, -80], [380, -330], [250, -370], [80, -380], [-120, -370], [-430, -200], [-460, -60], [-470, 60], [-200, 400], [60, 420], [260, 390]]) this.turbines.push(new Vector3(x * SIZE, 0, z * SIZE));
+    const towers = new InstancedMesh(tower, toy({ roughness: 0.5 }), this.turbines.length);
+    this.turbines.forEach((p, i) => towers.setMatrixAt(i, new Matrix4().makeTranslation(p.x, p.y, p.z)));
+    this.rotors = new InstancedMesh(rotor, toy({ roughness: 0.5 }), this.turbines.length);
+    this.rotors.frustumCulled = false;
+    this.group.add(towers, this.rotors);
+
+    this.clouds = this.addClouds();
+    this.capsules = this.addCapsules();
+    this.pads = this.addPads();
+    this.contacts = new ContactShadows(track);
+    this.group.add(this.contacts.mesh);
+  }
+
+  setQuality(q: Quality) {
+    this.quality = q;
+    this.sinceSort = 1;
+  }
+
+  update(time: number, dt: number, camera: PerspectiveCamera, racers: Vector3[], capsules: number[]) {
+    wind.value = time;
+    this.water.update(time);
+    this.sinceSort += Math.max(dt, 1 / 120);
+    if (this.sinceSort > 0.12) {
+      this.sinceSort = 0;
+      camera.getWorldDirection(this.forward);
+      this.forward.y = 0;
+      this.forward.normalize();
+      for (const field of this.fields) field.update(camera, this.forward, this.quality);
+    }
+    this.moveBuoys(time, dt, racers, camera);
+
+    const m = new Matrix4();
+    const q = new Quaternion();
+    const e = new Euler();
+    const p = new Vector3();
+    const one = new Vector3(1, 1, 1);
+    let shown = 0;
+    this.drones.forEach(({ home, phase }, i) => {
+      if (!this.near(home, camera, 1)) return;
+      p.copy(home);
+      p.x += Math.sin(time * 0.6 + phase) * 1.2;
+      p.y += Math.sin(time * 1.3 + phase) * 0.5;
+      // Each one films whichever racer it was following, turning to keep them in frame.
+      const star = racers[i % Math.max(1, racers.length)] ?? camera.position;
+      const flat = Math.hypot(star.x - p.x, star.z - p.z);
+      q.setFromEuler(e.set(-Math.atan2(p.y - star.y, Math.max(flat, 4)) * 0.8, Math.atan2(p.x - star.x, p.z - star.z), 0, 'YXZ'));
+      m.compose(p, q, one);
+      for (const mesh of this.droneMeshes) mesh.setMatrixAt(shown, m);
+      shown++;
+    });
+    for (const mesh of this.droneMeshes) mesh.count = shown;
+    shown = 0;
+    this.turbines.forEach((at, i) => {
+      q.setFromEuler(e.set(0, 0, time * (0.5 + (i % 3) * 0.12) + i));
+      this.rotors.setMatrixAt(i, m.compose(p.set(at.x, 26, at.z - 2), q, one));
+    });
+    this.track.capsuleSpots.forEach((spot, i) => {
+      if (!this.near(spot, camera, 0.7)) return;
+      const there = capsules[i] === 0 ? 1 : Math.max(0.001, 0.35 - (capsules[i] ?? 0));
+      q.setFromEuler(e.set(0.25, time * 1.6 + i, 0));
+      m.compose(p.set(spot.x, spot.y + 1.15 + Math.sin(time * 2 + i) * 0.14, spot.z), q, one.set(there, there, there));
+      for (const mesh of this.capsules) mesh.setMatrixAt(shown, m);
+      shown++;
+      one.set(1, 1, 1);
+    });
+    for (const mesh of this.capsules) mesh.count = shown;
+    for (const mesh of [...this.droneMeshes, this.rotors, ...this.capsules]) mesh.instanceMatrix.needsUpdate = true;
+    this.clouds.position.x = Math.sin(time * 0.006) * 220;
+    this.pads.color.setScalar(1.35 + 0.45 * Math.sin(time * 7));
+  }
+
+  /** Worth drawing: within a share of the draw distance and not behind the camera. */
+  private near(at: { x: number; z: number }, camera: PerspectiveCamera, share: number) {
+    const dx = at.x - camera.position.x;
+    const dz = at.z - camera.position.z;
+    const d = Math.hypot(dx, dz);
+    return d < this.quality.far * share && (d < 25 || dx * this.forward.x + dz * this.forward.z > d * 0.2);
+  }
+
+  private movers(body: BufferGeometry, glow: BufferGeometry, count: number) {
+    const bodies = new InstancedMesh(body, toy({ roughness: 0.4 }), count);
+    bodies.castShadow = true;
+    const lights = glows(new InstancedMesh(glow, new MeshBasicMaterial(), count));
+    bodies.frustumCulled = lights.frustumCulled = false;
+    this.group.add(bodies, lights);
+    return [bodies, lights];
+  }
+
+  /** Buoys bob, and swing out of the way of anything that brushes past. */
+  private moveBuoys(time: number, dt: number, racers: Vector3[], camera: PerspectiveCamera) {
+    let shown = 0;
+    const m = new Matrix4();
+    const p = new Vector3();
+    const q = new Quaternion();
+    const tilt = new Euler();
+    const one = new Vector3(1, 1, 1);
+    this.buoys.forEach((buoy, i) => {
+      if (!this.near(buoy.home, camera, 0.6)) return;
+      for (const racer of racers) {
+        const dx = buoy.home.x + buoy.push.x - racer.x;
+        const dz = buoy.home.z + buoy.push.z - racer.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        if (dist > 2) continue;
+        buoy.push.x += (dx / dist) * (2 - dist);
+        buoy.push.z += (dz / dist) * (2 - dist);
+      }
+      buoy.push.multiplyScalar(1 - damp(2.5, dt));
+      p.copy(buoy.home).add(buoy.push);
+      p.y += Math.sin(time * 1.7 + buoy.phase) * 0.12;
+      q.setFromEuler(tilt.set(buoy.push.z * 0.35 + Math.sin(time + buoy.phase) * 0.06, 0, -buoy.push.x * 0.35));
+      m.compose(p, q, one);
+      for (const mesh of this.buoyMeshes) mesh.setMatrixAt(shown, m);
+      this.buoyMeshes[1].setColorAt(shown++, this.buoyTints[i % 2]);
+    });
+    for (const mesh of this.buoyMeshes) {
+      mesh.count = shown;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.buoyMeshes[1].instanceColor!.needsUpdate = true;
+  }
+
+  // ---- Building ----------------------------------------------------------
+
+  private solid(geometry: BufferGeometry, options: Parameters<typeof toy>[0] = {}, stone = 0) {
+    const mesh = new Mesh(geometry, toy(options, undefined, 0, stone));
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  private span(name: string): [number, number] {
+    const list = this.track.main.section;
+    return [list.indexOf(name), list.lastIndexOf(name)];
+  }
+
+  private addRock(lights: CaveLight[]) {
+    const { track } = this;
+    const [a, b] = this.span('tunnel');
+    // Three arches with open sky between them, and windows out to sea.
+    this.group.add(
+      createShell(track, a - 1, b + 2, {
+        height: 9, thick: 3.6, tint: palette.rock, inner: '#d79a6c', lights: [], sealed: false,
+        solid: (r, j) => {
+          const third = Math.floor((b - a) / 2 / 3);
+          const into = r % third;
+          const roof = into > 5;
+          const low = j < 3 || j >= SEGMENTS - 3;
+          const window = into > 11 && into < 15 && (j === 2 || j === 3 || j === 4);
+          return !window && (roof || low);
+        },
+      }),
+    );
+    const [c, d] = this.span('cave');
+    this.group.add(createShell(track, c - 2, d + 3, { height: 9.5, thick: 5, tint: '#b87a52', inner: '#8d6a63', lights, sealed: true, solid: () => true }));
+
+    const branch: BufferGeometry[] = [];
+    for (let i = 0; i < 6; i++) {
+      const tall = 0.8 + (i % 3) * 0.5;
+      branch.push(new CapsuleGeometry(0.13 + (i % 2) * 0.05, tall, 4, 8).translate(0, tall / 2, 0).rotateZ(0.25 + (i % 3) * 0.25).rotateY(i * 1.1));
+    }
+    const coral = glows(new InstancedMesh(merge(branch), new MeshBasicMaterial(), lights.length));
+    lights.forEach((l, i) => {
+      coral.setMatrixAt(i, new Matrix4().makeRotationY(i * 1.7).scale(new Vector3(1.1, 1.1, 1.1)).setPosition(l.x, l.y - 0.6, l.z));
+      coral.setColorAt(i, l.tint.clone().multiplyScalar(1.5));
+    });
+    this.group.add(coral);
+
+    // Cliffs stand well back from the road, where nobody can reach them.
+    const random = seeded(31);
+    const cliffs: BufferGeometry[] = [];
+    for (let tries = 0; cliffs.length < 44 && tries < 5000; tries++) {
+      const x = (-400 + random() * 780) * SIZE;
+      const z = (-290 + random() * 590) * SIZE;
+      const size = 7 + random() * 9;
+      const y = track.terrain(x, z);
+      if (y < 0.5 || track.locate(x, 1000, z).beyond < size + 13) continue;
+      const g = lump(new IcosahedronGeometry(size, 4), size * 0.3, 2.4 / size).scale(1, 1.1 + random() * 0.6, 1).translate(x, y - size * 0.3, z);
+      cliffs.push(paint(g, random() < 0.5 ? palette.rock : '#d49a68'));
+    }
+    this.solid(merge(cliffs), { roughness: 0.95 }, 0.55);
+  }
+
+  /** Rails, legs, gates and signs. */
+  private addStructures() {
+    const { track } = this;
+    const m = track.main;
+    const solid: BufferGeometry[] = [];
+    const light: BufferGeometry[] = [];
+    const at = (ribbon: Ribbon, i: number, v: number, y: number): [number, number, number] => {
+      const k = ribbon.wrap(i);
+      return [ribbon.x[k] - ribbon.dz[k] * v, ribbon.y[k] + y, ribbon.z[k] + ribbon.dx[k] * v];
+    };
+    for (const ribbon of track.ribbons) {
+      for (let i = 2; i < ribbon.count - 2; i += 6) {
+        if (!ribbon.pier[i] || ribbon.gap[i]) continue;
+        for (const side of [-1, 1]) {
+          const [x, y, z] = at(ribbon, i, side * (ribbon.half[i] - 0.4), -0.4);
+          const bottom = Math.min(track.terrain(x, z) - 1, y - 1);
+          solid.push(paint(new CylinderGeometry(0.22, 0.3, y - bottom, 8).translate(x, (y + bottom) / 2, z), palette.trunk));
+          if (ribbon !== m) continue;
+          solid.push(paint(new CylinderGeometry(0.42, 0.42, 0.5, 10).translate(x, 0.1, z), palette.white));
+        }
+      }
+    }
+    const [from, to] = this.span('boardwalk');
+    for (const side of [-1, 1]) {
+      for (const h of [0.55, 1.05]) {
+        const line: [number, number, number][] = [];
+        for (let i = from; i <= to; i += 4) line.push(at(m, i, side * (m.half[i] + 0.12), h));
+        solid.push(paint(props.pipe(line, h > 1 ? 0.1 : 0.06, 7, line.length * 3), h > 1 ? palette.white : palette.metal));
+      }
+      for (let i = from; i <= to; i += 2) {
+        const [x, y, z] = at(m, i, side * (m.half[i] + 0.12), 0.5);
+        solid.push(paint(new CylinderGeometry(0.07, 0.07, 1.1, 6).translate(x, y, z), palette.metal));
+        if (i % 4 === 0) light.push(paint(new SphereGeometry(0.11, 8, 6).translate(x, y + 0.72, z), i % 8 ? palette.cyan : palette.coral, 1.6));
+      }
+    }
+    /** An arch over the road with a powered light band. */
+    const gate = (i: number, tint: string, height = 7.5) => {
+      const w = m.half[m.wrap(i)] + 1.5;
+      const curve: [number, number, number][] = [];
+      for (let k = 0; k <= 12; k++) {
+        const a = (k / 12) * Math.PI;
+        const [x, y, z] = at(m, i, -Math.cos(a) * w, Math.sin(a) ** 0.55 * height - 0.8);
+        curve.push([x, y, z]);
+      }
+      solid.push(paint(props.pipe(curve, 0.42, 12, 48), palette.white));
+      const inner = curve.map(([x, y, z]): [number, number, number] => [x + (m.x[m.wrap(i)] - x) * 0.055, y - 0.42, z + (m.z[m.wrap(i)] - z) * 0.055]);
+      light.push(paint(props.pipe(inner.slice(1, -1), 0.07, 6, 48), tint, 1.7));
+    };
+    gate(0, palette.coral, 8.5);
+    const [jumpFrom] = this.span('jump');
+    for (const i of [from + 6, from + 28, from + 50, jumpFrom + 4]) gate(i, i === jumpFrom + 4 ? palette.coral : palette.cyan);
+    const sprint = this.span('dunes');
+    for (const f of [0.34, 0.62, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
+
+    // Start line: chequers on the ground and the name overhead.
+    for (let k = 0; k < 22; k++) {
+      for (const row of [0, 1]) {
+        const p = track.poseAt(row * 1 + 0.5, -11 + k + 0.5);
+        const tile = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(p.heading).translate(p.x, p.y + 0.05, p.z);
+        solid.push(paint(tile, (k + row) % 2 ? palette.white : palette.dark));
+      }
+    }
+    const board = (text: string, s: number, v: number, y: number, w: number, h: number, bg: string) => {
+      const p = track.poseAt(s, v);
+      const base = v ? track.heightAt(p.x, p.z) : p.y;
+      const backing = new RoundedBoxGeometry(w + 0.5, h + 0.5, 0.4, 3, 0.18).rotateY(p.heading + FLIP).translate(p.x, base + y, p.z);
+      solid.push(paint(backing, palette.white));
+      for (const face of [0, FLIP]) {
+        const mesh = new Mesh(new PlaneGeometry(w, h), props.sign(text, w, h, bg));
+        mesh.rotation.y = p.heading + face;
+        mesh.position.set(p.x + Math.sin(p.heading + face) * 0.23, base + y, p.z + Math.cos(p.heading + face) * 0.23);
+        this.group.add(mesh);
+      }
+      if (v) for (const x of [-w * 0.35, w * 0.35]) solid.push(paint(new CylinderGeometry(0.13, 0.13, y + 0.6, 8).translate(p.x + Math.cos(p.heading) * x, base + y / 2 - 0.3, p.z - Math.sin(p.heading) * x), palette.trunk));
+    };
+    board('TIDEBREAK RALLY', 0.2, 0, 9.5, 12, 2.1, '#e8543f');
+    for (const cut of track.shortcuts) {
+      const k = Math.round(cut.fromS / m.step);
+      const side = Math.sign((cut.ribbon.x[12] - m.x[m.wrap(k)]) * -m.dz[m.wrap(k)] + (cut.ribbon.z[12] - m.z[m.wrap(k)]) * m.dx[m.wrap(k)]);
+      board(cut.name.toUpperCase(), cut.fromS - 14, side * (m.half[m.wrap(k)] + 4.4), 3.1, 4.6, 1.1, '#1d8f8c');
+    }
+    this.solid(merge(solid), { roughness: 0.5 });
+    this.group.add(glows(new Mesh(merge(light), new MeshBasicMaterial({ vertexColors: true }))));
+  }
+
+  /** The wrecked hover-ship lies across the gap: low in the middle, both ends reared up beside the road. */
+  private addShip() {
+    const m = this.track.main;
+    const gap = m.gaps[0];
+    const mid = this.track.poseAt(((gap.from + gap.to) / 2) * m.step);
+    const parts: BufferGeometry[] = [];
+    const light: BufferGeometry[] = [];
+    const hull = (side: number) => {
+      const place = (g: BufferGeometry) => g.rotateZ(side * 0.3).translate(side * 25, 4.6, side * 2);
+      const body = new CapsuleGeometry(6, 22, 10, 26).rotateZ(Math.PI / 2).scale(1, 0.62, 0.8);
+      const p = body.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        // Torn edge where the hull snapped.
+        if (p.getX(i) * side < -9) p.setX(i, -side * (9 + 1.4 * Math.abs(Math.sin(p.getY(i) * 2.3 + p.getZ(i) * 1.7))));
+      }
+      body.computeVertexNormals();
+      parts.push(place(paint(body, palette.white)));
+      parts.push(place(paint(new TorusGeometry(4.35, 0.5, 8, 30).scale(1, 0.88, 1).rotateY(Math.PI / 2).translate(side * 3, 0, 0), palette.coral)));
+      parts.push(place(paint(new SphereGeometry(3.4, 18, 12).scale(1.5, 0.8, 0.9).translate(side * 9, 2.4, 0), '#2f6f86')));
+      for (const z of [-1, 1]) {
+        parts.push(place(paint(new CylinderGeometry(1.7, 2.1, 4.6, 18).rotateZ(Math.PI / 2).translate(side * 1, -1, z * 5.2), palette.metal)));
+        light.push(place(paint(new TorusGeometry(1.5, 0.16, 8, 22).rotateY(Math.PI / 2).translate(side * 3.45, -1, z * 5.2), side > 0 ? palette.cyan : palette.coral, side > 0 ? 1.5 : 0.7)));
+      }
+      parts.push(place(paint(new RoundedBoxGeometry(5, 5.4, 0.5, 3, 0.2).rotateZ(side * -0.4).translate(side * 12, 4.4, 0), palette.coral)));
+    };
+    hull(-1);
+    hull(1);
+    for (let i = 0; i < 9; i++) {
+      parts.push(paint(new RoundedBoxGeometry(3.2, 0.35, 2.4, 2, 0.12).rotateX(i * 1.1).rotateZ(i * 0.7).translate((i - 4) * 3, 1.2 + (i % 3) * 0.4, ((i * 7) % 11) - 5), i % 3 ? palette.white : palette.metal));
+    }
+    const ship = this.solid(merge(parts), { roughness: 0.45 });
+    const glow = glows(new Mesh(merge(light), new MeshBasicMaterial({ vertexColors: true })));
+    this.group.add(glow);
+    for (const mesh of [ship, glow]) {
+      mesh.position.set(mid.x, 0, mid.z);
+      mesh.scale.setScalar(1.2);
+      mesh.rotation.y = mid.heading;
+    }
+  }
+
+  private addBackground() {
+    const random = seeded(88);
+    const land: BufferGeometry[] = [];
+    for (let i = 0; i < 17; i++) {
+      const a = (i / 17) * Math.PI * 2 + random() * 0.2;
+      const r = (640 + random() * 420) * SIZE;
+      const size = (45 + random() * 75) * 1.25;
+      const [x, z] = [Math.cos(a) * r, Math.sin(a) * r];
+      const peak = lump(new IcosahedronGeometry(size, 4), size * 0.4, 2.2 / size).scale(1.7, 0.85 + random() * 0.6, 1.3).translate(x, -size * 0.42, z);
+      const p = peak.attributes.position;
+      const colors = paint(peak, palette.rock).attributes.color;
+      const c = new Color();
+      for (let v = 0; v < p.count; v++) {
+        const y = p.getY(v);
+        c.set(y < 5 ? palette.sand : y < size * 0.3 ? '#8fae52' : palette.rock);
+        colors.setXYZ(v, c.r, c.g, c.b);
+      }
+      land.push(peak);
+    }
+    this.group.add(new Mesh(merge(land), toy({ roughness: 1 }, undefined, 0, 0.12)));
+
+    // Sky-city: white discs and towers held up by glowing lift rings.
+    const city: BufferGeometry[] = [];
+    const lift: BufferGeometry[] = [];
+    for (const [cx, cy, cz, size] of [[1470, 230, -56, 1.35], [1620, 310, 266, 0.8], [1260, 350, -364, 0.6], [-1370, 290, -460, 1.1]]) {
+      const add = (g: BufferGeometry, tint: string) => city.push(paint(g.scale(size, size, size).translate(cx, cy, cz), tint));
+      add(new SphereGeometry(110, 36, 14).scale(1, 0.2, 1), palette.white);
+      add(new CylinderGeometry(116, 116, 7, 40), palette.metal);
+      add(new CylinderGeometry(60, 12, 46, 28).translate(0, -36, 0), palette.white);
+      for (let i = 0; i < 17; i++) {
+        const a = i * 2.4;
+        const r = 14 + Math.sqrt(i) * 20;
+        const h = 135 - r * 0.9 + random() * 40;
+        add(new CapsuleGeometry(8 + random() * 6, h, 5, 12).translate(Math.cos(a) * r, h / 2 + 8, Math.sin(a) * r), i % 5 ? palette.white : '#f0b79e');
+      }
+      for (const [r, y] of [[118, -2], [34, -48]]) lift.push(paint(new TorusGeometry(r, 2.2, 6, 48).rotateX(Math.PI / 2).translate(0, y, 0).scale(size, size, size).translate(cx, cy, cz), palette.cyan, 1.5));
+    }
+    this.group.add(new Mesh(merge(city), toy({ roughness: 0.6 })), glows(new Mesh(merge(lift), new MeshBasicMaterial({ vertexColors: true }))));
+
+    // The half-sunken research dome, in the lagoon beside the boardwalk.
+    const dome: BufferGeometry[] = [paint(new TorusGeometry(17, 1.3, 10, 48).rotateX(Math.PI / 2).translate(0, 0.6, 0), palette.white)];
+    for (let i = 0; i < 6; i++) {
+      const rib: [number, number, number][] = [];
+      for (let k = 0; k <= 10; k++) rib.push([Math.cos((k / 10) * Math.PI) * 16.6, Math.sin((k / 10) * Math.PI) * 14.6, 0]);
+      dome.push(paint(props.pipe(rib, 0.42, 7, 30).rotateY((i / 6) * Math.PI), palette.white));
+    }
+    dome.push(paint(new CylinderGeometry(3, 3.6, 9, 16).translate(3, 3, -2), palette.metal), paint(new SphereGeometry(2.6, 16, 12).translate(-5, 4, 3), palette.coral));
+    const domeMesh = this.solid(merge(dome), { roughness: 0.45 });
+    const glass = new Mesh(new SphereGeometry(16.3, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.88, 1), toy({ vertexColors: false, color: '#8fdcd8', transparent: true, opacity: 0.34, roughness: 0.08, side: DoubleSide }));
+    const core = glows(new Mesh(new SphereGeometry(1.8, 16, 12).translate(3, 8.8, -2), lamp(palette.cyan, 1.8)));
+    for (const mesh of [domeMesh, glass, core]) {
+      mesh.position.set(40 * SIZE, -1.4, -150 * SIZE);
+      mesh.scale.setScalar(1.25);
+      mesh.rotation.z = 0.09;
+    }
+    this.group.add(glass, core);
+  }
+
+  private addClouds() {
+    const random = seeded(3);
+    const puffs: BufferGeometry[] = [];
+    for (let i = 0; i < 8; i++) puffs.push(new SphereGeometry(10 + random() * 9 + 9 * Math.sin((i / 7) * Math.PI), 14, 10).scale(1.15, 0.8, 1).translate((i - 3.5) * 13, 7 * Math.sin((i / 7) * Math.PI) + random() * 5, (random() - 0.5) * 24));
+    const g = merge(puffs);
+    paint(g, '#ffffff');
+    const p = g.attributes.position;
+    const c = new Color();
+    for (let i = 0; i < p.count; i++) {
+      c.set('#e6b9a4').lerp(new Color('#fff3e2'), Math.min(1, Math.max(0, (p.getY(i) + 9) / 20)));
+      g.attributes.color.setXYZ(i, c.r, c.g, c.b);
+    }
+    const mesh = new InstancedMesh(g, new MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }), 15);
+    for (let i = 0; i < 15; i++) {
+      const a = (i / 15) * Math.PI * 2 + random() * 0.3;
+      const r = (560 + random() * 420) * SIZE;
+      const s = 1.2 + random() * 1.7;
+      mesh.setMatrixAt(i, new Matrix4().makeRotationY(-a + Math.PI / 2).scale(new Vector3(s, s, s)).setPosition(Math.cos(a) * r, 210 + random() * 170, Math.sin(a) * r));
+    }
+    mesh.frustumCulled = false;
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  private addCapsules() {
+    const count = this.track.capsuleSpots.length;
+    const shell = new InstancedMesh(new CapsuleGeometry(0.52, 0.5, 6, 18), toy({ vertexColors: false, color: '#d9fffb', transparent: true, opacity: 0.38, roughness: 0.05 }), count);
+    const caps = new InstancedMesh(merge([-1, 1].map((s) => paint(new CylinderGeometry(0.56, 0.5, 0.16, 18).translate(0, s * 0.42, 0), palette.white))), toy({ roughness: 0.4 }), count);
+    caps.castShadow = true;
+    const core = glows(new InstancedMesh(merge([paint(new IcosahedronGeometry(0.26, 0), palette.coral, 1.8), paint(new TorusGeometry(0.4, 0.035, 6, 22).rotateX(1.2), palette.cyan, 1.8)]), new MeshBasicMaterial({ vertexColors: true }), count));
+    for (const mesh of [shell, caps, core]) mesh.frustumCulled = false;
+    this.group.add(core, caps, shell);
+    return [core, caps, shell];
+  }
+
+  private addPads() {
+    const base: BufferGeometry[] = [];
+    const light: BufferGeometry[] = [];
+    for (const pad of this.track.pads) {
+      const place = (g: BufferGeometry) => g.rotateX(Math.atan(pad.slope)).rotateY(pad.heading).translate(pad.x, pad.y + 0.04, pad.z);
+      base.push(place(paint(new RoundedBoxGeometry(3.6, 0.12, 4.6, 2, 0.05), palette.white)));
+      for (let k = 0; k < 3; k++) {
+        for (const s of [-1, 1]) light.push(place(paint(new BoxGeometry(1.5, 0.05, 0.42).rotateY(s * 0.6).translate(s * 0.58, 0.075, 1.4 - k * 1.3), palette.cyan)));
+      }
+    }
+    this.solid(merge(base), { roughness: 0.4 });
+    const material = new MeshBasicMaterial({ vertexColors: true });
+    this.group.add(glows(new Mesh(merge(light), material)));
+    return material;
+  }
+}
+
+/** Soft dark blobs under things, so nothing looks like it floats. The first few follow the racers. */
+export class ContactShadows {
+  readonly mesh: InstancedMesh;
+  private hit: GroundHit = { height: 0, normal: new Vector3(), surface: 'packed' };
+  private m = new Matrix4();
+  private q = new Quaternion();
+  private p = new Vector3();
+  private s = new Vector3();
+
+  constructor(private track: CoralRun, private moving = 10) {
+    const still: [number, number, number][] = [
+      ...track.palms.map((p): [number, number, number] => [p.x, p.z, 1.5 * p.scale]),
+      ...track.rocks.map((p): [number, number, number] => [p.x, p.z, 1.55 * p.scale]),
+      ...track.huts.map((p): [number, number, number] => [p.x, p.z, 5]),
+      ...track.crates.map((p): [number, number, number] => [p.x, p.z, 1.3]),
+      ...track.capsuleSpots.map((p): [number, number, number] => [p.x, p.z, 0.8]),
+    ];
+    const material = new MeshBasicMaterial({ color: '#4a2a18', map: blobTexture(), transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    this.mesh = new InstancedMesh(new PlaneGeometry(2, 2).rotateX(-Math.PI / 2), material, moving + still.length);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 1;
+    still.forEach(([x, z, r], i) => this.place(moving + i, x, 1000, z, r, r, 0));
+    for (let i = 0; i < moving; i++) this.hide(i);
+  }
+
+  /** `size` is half the width and half the length. Shrinks and fades out with height. */
+  follow(i: number, x: number, y: number, z: number, turn: number, width: number, length: number) {
+    if (i >= this.moving) return;
+    this.track.ground(x, y, z, this.hit);
+    const k = Math.max(0, 1 - (y - this.hit.height) / 7);
+    if (k === 0) this.hide(i);
+    else this.place(i, x, y, z, width * k, length * k, turn);
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  hide(i: number) {
+    this.mesh.setMatrixAt(i, this.m.makeScale(0, 0, 0));
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private place(i: number, x: number, y: number, z: number, width: number, length: number, turn: number) {
+    this.track.ground(x, y, z, this.hit);
+    this.q.setFromUnitVectors(UP, this.hit.normal).multiply(new Quaternion().setFromAxisAngle(UP, turn));
+    this.mesh.setMatrixAt(i, this.m.compose(this.p.set(x, this.hit.height + 0.05, z), this.q, this.s.set(width, 1, length)));
+  }
+}
+const UP = new Vector3(0, 1, 0);
+
+export const additive = { transparent: true, depthWrite: false, blending: AdditiveBlending } as const;

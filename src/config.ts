@@ -1,0 +1,228 @@
+/**
+ * Every tuning value in the game lives here.
+ *
+ * Each entry is t(default, min, max, label). `config` holds the live numbers
+ * the game reads; the debug panel builds its sliders from `spec`.
+ *
+ * Units: metres, seconds, radians unless the label says otherwise. Forces are
+ * per unit of mass (accelerations), so there is no separate mass to balance.
+ */
+interface Tunable {
+  value: number;
+  min: number;
+  max: number;
+  label: string;
+}
+
+const t = (value: number, min: number, max: number, label: string): Tunable => ({ value, min, max, label });
+
+export const spec = {
+  engine: {
+    maxSpeed: t(45, 10, 80, 'Top speed (m/s)'),
+    accel: t(24, 4, 50, 'Acceleration'),
+    brake: t(46, 5, 90, 'Brake strength'),
+    reverseSpeed: t(11, 2, 20, 'Reverse speed (m/s)'),
+    coastDrag: t(6, 0, 20, 'Coasting slowdown'),
+  },
+  steering: {
+    yawLow: t(2.3, 0.5, 5, 'Turn rate, slow (rad/s)'),
+    yawHigh: t(1.2, 0.2, 3, 'Turn rate, top speed (rad/s)'),
+    fullSteerSpeed: t(7, 1, 20, 'Speed for full turn rate'),
+    sharpLow: t(9, 1, 25, 'Turn-in sharpness, slow'),
+    sharpHigh: t(4.2, 1, 25, 'Turn-in sharpness, top speed'),
+    inputRise: t(6, 1, 20, 'Key press ramp-up'),
+    inputReturn: t(9, 1, 20, 'Key release return'),
+  },
+  grip: {
+    lateral: t(9, 1, 20, 'Side grip'),
+    speedKeep: t(0.45, 0, 1, 'Speed kept in turns'),
+  },
+  drift: {
+    minSpeed: t(11, 2, 25, 'Min speed to drift'),
+    lateral: t(2.7, 0.5, 9, 'Side grip in drift'),
+    yawBase: t(1.15, 0.2, 3, 'Drift turn rate, wheel centred'),
+    yawIn: t(0.85, 0, 2, 'Extra turn steering in'),
+    yawOut: t(1.75, 0, 4, 'Less turn steering out'),
+    maxAngle: t(0.9, 0.2, 1.4, 'Max drift angle (rad)'),
+    cancelAngle: t(0.09, 0, 0.4, 'Straightens out below (rad)'),
+    speedKeep: t(0.86, 0, 1, 'Speed kept in drift'),
+    enterRate: t(9, 1, 20, 'Drift entry speed'),
+    exitRate: t(5, 1, 20, 'Grip recovery speed'),
+  },
+  hop: {
+    strength: t(5.9, 0, 12, 'Hop strength'),
+    trickTime: t(0.5, 0.2, 1.5, 'Trick length (s)'),
+    trickReward: t(0.3, 0, 1, 'Meter gained per trick'),
+  },
+  boost: {
+    fillTime: t(1.7, 0.4, 8, 'Drift time per segment (s)'),
+    angleBonus: t(0.6, 0, 2, 'Faster fill at wide angle'),
+    airFill: t(0.45, 0, 2, 'Meter gained per second of air'),
+    airFree: t(0.35, 0, 1, 'Air time before it counts (s)'),
+    burst: t(1.4, 0.2, 4, 'Boost length (s)'),
+    padTime: t(0.9, 0.1, 3, 'Boost pad length (s)'),
+    speed: t(1.32, 1, 2, 'Top speed while boosting (x)'),
+    accel: t(42, 0, 90, 'Extra push while boosting'),
+  },
+  surfaces: {
+    deepSpeed: t(0.68, 0.2, 1, 'Deep sand: top speed (x)'),
+    deepGrip: t(0.8, 0.2, 1.5, 'Deep sand: grip (x)'),
+    wetSpeed: t(0.98, 0.2, 1.3, 'Wet sand: top speed (x)'),
+    wetGrip: t(0.5, 0.1, 1.5, 'Wet sand: grip (x)'),
+    waterSpeed: t(0.78, 0.2, 1, 'Shallow water: top speed (x)'),
+    waterGrip: t(0.7, 0.1, 1.5, 'Shallow water: grip (x)'),
+    metalSpeed: t(1.1, 0.5, 1.5, 'Boardwalk: top speed (x)'),
+    metalGrip: t(1.05, 0.2, 1.5, 'Boardwalk: grip (x)'),
+  },
+  suspension: {
+    stiffness: t(30, 10, 120, 'Spring stiffness'),
+    damping: t(2.7, 0.5, 10, 'Damping'),
+    restLength: t(0.62, 0.2, 0.8, 'Spring length'),
+    travel: t(0.5, 0.1, 0.7, 'Travel before bump stop'),
+    bumpStop: t(6, 1, 12, 'Bump stop hardness (x)'),
+    bodyLean: t(0.42, 0, 1.5, 'Body roll'),
+    rollGuard: t(70, 0, 200, 'Tip-over resistance'),
+    squash: t(1, 0, 3, 'Landing squash'),
+    squashSpeed: t(17, 5, 40, 'Squash bounce speed'),
+  },
+  air: {
+    gravity: t(26, 8, 45, 'Gravity'),
+    selfLevel: t(14, 0, 40, 'Self-levelling'),
+    noseFollow: t(0.55, 0, 1, 'Nose follows arc'),
+    damping: t(4, 0, 12, 'Tumble damping'),
+    levelTime: t(0.5, 0, 1.5, 'Level out before landing (s)'),
+    yawControl: t(0.8, 0, 3, 'Turning in air (rad/s)'),
+    push: t(5, 0, 20, 'Sideways steer in air'),
+  },
+  reset: {
+    delay: t(2, 0.5, 6, 'Auto reset after (s)'),
+    margin: t(11, 0, 30, 'Allowed past track edge (m)'),
+    depth: t(1.3, 0.6, 4, 'Water depth that respawns'),
+  },
+  race: {
+    itemRespawn: t(3, 1, 15, 'Item capsule returns (s)'),
+    spinTime: t(1.2, 0.3, 3, 'Spin-out length (s)'),
+    empTime: t(1.5, 0.3, 4, 'EMP power cut (s)'),
+    shieldTime: t(7, 1, 20, 'Shield length (s)'),
+    immuneTime: t(2, 0, 5, 'Safe after a hit (s)'),
+  },
+  aiEasy: {
+    pace: t(0.86, 0.5, 1.3, 'Top speed (x)'),
+    corners: t(0.82, 0.5, 1.5, 'Corner speed (x)'),
+    catchUp: t(0.09, 0, 0.3, 'Waits and catches up (x)'),
+    charge: t(0.1, 0, 1, 'Meter gained in corners (per s)'),
+    dodge: t(0.12, 0, 1, 'Chance to hop an attack'),
+    itemWait: t(10, 0, 15, 'Holds items up to (s)'),
+    wander: t(0.5, 0, 1, 'Weaves across the road'),
+  },
+  aiMedium: {
+    pace: t(0.96, 0.5, 1.3, 'Top speed (x)'),
+    corners: t(1, 0.5, 1.5, 'Corner speed (x)'),
+    catchUp: t(0.07, 0, 0.3, 'Waits and catches up (x)'),
+    charge: t(0.3, 0, 1, 'Meter gained in corners (per s)'),
+    dodge: t(0.4, 0, 1, 'Chance to hop an attack'),
+    itemWait: t(8, 0, 15, 'Holds items up to (s)'),
+    wander: t(0.42, 0, 1, 'Weaves across the road'),
+  },
+  aiHard: {
+    pace: t(1.02, 0.5, 1.3, 'Top speed (x)'),
+    corners: t(1.12, 0.5, 1.5, 'Corner speed (x)'),
+    catchUp: t(0.04, 0, 0.3, 'Waits and catches up (x)'),
+    charge: t(0.42, 0, 1, 'Meter gained in corners (per s)'),
+    dodge: t(0.75, 0, 1, 'Chance to hop an attack'),
+    itemWait: t(4, 0, 15, 'Holds items up to (s)'),
+    wander: t(0.25, 0, 1, 'Weaves across the road'),
+  },
+  camera: {
+    distance: t(6.8, 3, 16, 'Distance'),
+    height: t(3.4, 1, 9, 'Height'),
+    lookAhead: t(4.5, 0, 14, 'Look ahead'),
+    lookInto: t(0.2, 0, 0.6, 'Look into corners'),
+    yawSpring: t(9, 2, 25, 'Turn spring'),
+    heightSpring: t(8, 2, 25, 'Height spring'),
+    pullSpring: t(4.5, 1, 20, 'Distance spring'),
+    driftSwing: t(0.55, 0, 1, 'Follow travel, not nose'),
+    speedPull: t(2, 0, 6, 'Pull back at speed'),
+    boostPull: t(1.3, 0, 6, 'Pull back on boost'),
+    fov: t(60, 40, 95, 'Field of view (deg)'),
+    fovSpeed: t(13, 0, 35, 'Extra FOV at speed (deg)'),
+    fovBoost: t(18, 0, 40, 'Extra FOV on boost (deg)'),
+    clearance: t(0.9, 0.3, 3, 'Height kept above ground'),
+    shake: t(1, 0, 3, 'Camera shake'),
+  },
+  effects: {
+    dustRate: t(55, 0, 200, 'Dust amount (per s)'),
+    dustSize: t(1.5, 0.2, 5, 'Dust size'),
+    sparkRate: t(110, 0, 300, 'Sparks (per s)'),
+    trackOpacity: t(0.42, 0, 1, 'Tyre mark strength'),
+    trackLife: t(14, 1, 60, 'Tyre marks fade after (s)'),
+    bloom: t(0.55, 0, 2, 'Glow strength'),
+    exposure: t(1.2, 0.4, 2.5, 'Exposure'),
+    saturation: t(1.14, 0.6, 1.6, 'Saturation'),
+  },
+};
+
+export type Group = keyof typeof spec;
+type Values = { [G in Group]: { [K in keyof (typeof spec)[G]]: number } };
+
+const readDefaults = (): Values => {
+  const out: Record<string, Record<string, number>> = {};
+  for (const [group, entries] of Object.entries(spec)) {
+    out[group] = {};
+    for (const [key, entry] of Object.entries(entries)) out[group][key] = (entry as Tunable).value;
+  }
+  return out as Values;
+};
+
+/** Live values. Read these at the point of use so slider changes apply at once. */
+export const config: Values = readDefaults();
+
+/** Fixed dimensions that shape the model as well as the physics; not sliders. */
+export const dimensions = {
+  timestep: 1 / 60,
+  maxStepsPerFrame: 6,
+  wheelRadius: 0.46,
+  wheelX: 0.98,
+  wheelZ: 1.25,
+  /** Suspension mounts sit above the centre of mass, which keeps the long-travel buggy low. */
+  mountY: 0.1,
+  /** Half extents of the solid body, relative to its centre of mass. */
+  body: { x: 0.85, bottom: -0.28, top: 1.0, z: 1.6 },
+  inertia: { x: 1.2, y: 1.5, z: 0.55 },
+  waterLevel: 0,
+  laps: 3,
+  racers: 6,
+  countdown: 3.5,
+} as const;
+
+/** Player settings: the defaults for the in-game settings menu. */
+export const settingDefaults = {
+  /** Touch pad and gamepad stick. */
+  steerSensitivity: 1,
+  tilt: false,
+  tiltSensitivity: 1,
+  autoAccelerate: true,
+  floatingPad: true,
+  swapSides: false,
+  buttonSize: 1,
+  /** Extra distance of the touch controls from the bottom edge, in pixels. */
+  raise: 0,
+  reduceFlashes: false,
+  /** auto, low, medium, high, ultra */
+  quality: 'auto',
+  volumeMaster: 0.8,
+  volumeMusic: 0.55,
+  volumeEffects: 0.85,
+};
+export type Settings = typeof settingDefaults;
+
+/** Input feel that is not worth a slider. */
+export const inputFeel = {
+  padRange: 62,
+  padDeadZone: 0.06,
+  tiltFullLock: 24,
+  tiltDeadZone: 1.5,
+  stickDeadZone: 0.14,
+  /** How far outside a touch button still counts, so one thumb can hold two neighbours. */
+  buttonSlop: 14,
+} as const;
