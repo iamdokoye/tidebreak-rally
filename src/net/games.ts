@@ -4,6 +4,7 @@ import { angleDelta, lerp } from '../core/math';
 import { noInput, type DriveInput } from '../input/types';
 import type { Thing } from '../race/items';
 import { fillGrid, Race, stageGrid, type Entrant, type RaceEvent } from '../race/race';
+import type { Tune } from '../race/loadout';
 import { cleanRules, defaultRules, type Rules, type Twist } from '../race/rules';
 import type { Vehicle } from '../physics/vehicle';
 import type { Track } from '../track/track';
@@ -19,7 +20,8 @@ export interface Game {
   respawn(): void;
 }
 
-export const entrant = (p: Player): Entrant => ({ name: p.name, buggy: p.buggy, driver: p.driver, player: p.id });
+/** Tunes are for races on your own so far: nothing sent between players carries one, so rooms run cars as they come. */
+export const entrant = (p: Player & { tune?: Tune }): Entrant => ({ name: p.name, buggy: p.buggy, driver: p.driver, player: p.id, ...(p.tune && { tune: p.tune }) });
 
 /** Inputs the host likes to have waiting, to ride out uneven delivery. */
 const CUSHION = 3;
@@ -48,7 +50,7 @@ export class HostGame implements Game {
   private outbox: RaceEvent[] = [];
   private steps = 0;
 
-  constructor(track: Track, private players: Player[], private tuning: unknown = {}, readonly rules: Rules = defaultRules(), twist?: Twist) {
+  constructor(track: Track, private players: (Player & { tune?: Tune })[], private tuning: unknown = {}, readonly rules: Rules = defaultRules(), twist?: Twist) {
     this.entrants = twist ? stageGrid(entrant(players[0]), this.seed, rules, twist) : fillGrid(players.map(entrant), this.seed, rules);
     this.race = new Race(track, this.entrants, this.seed, rules, twist);
     this.me = this.race.racers.findIndex((r) => r.player === players[0].id);

@@ -30,34 +30,53 @@ describe('the eight cars', () => {
     }
   });
 
+  it('all add up to the same, and none beats another at everything', () => {
+    for (const a of BUGGIES) {
+      const own = Object.values(a.bars);
+      expect(own.reduce((sum, n) => sum + n)).toBe(33);
+      for (const b of BUGGIES) if (a !== b) expect(own.some((n, i) => n > Object.values(b.bars)[i])).toBe(true);
+    }
+  });
+
   it('each class gives something up for what it is good at', () => {
     const of = (kind: string) => BUGGIES.filter((b) => b.kind === kind);
     const [plain] = of('balanced');
     for (const { stats, bars } of of('drift')) {
-      expect(Math.max(stats.speed, stats.accel)).toBeGreaterThan(1.04);
+      expect(bars.drift).toBe(10);
+      expect(stats.charge).toBeGreaterThan(1.2);
       expect(bars.grip).toBeLessThan(plain.bars.grip);
-      expect(bars.drift).toBeGreaterThan(plain.bars.drift);
+      expect(bars.weight).toBeLessThan(plain.bars.weight);
     }
-    for (const { stats, bars } of of('heavy')) {
-      expect(stats.speed).toBeLessThan(plain.stats.speed);
-      expect(stats.accel).toBeLessThan(plain.stats.accel);
-      expect(bars.grip).toBeGreaterThan(plain.bars.grip);
-      expect(bars.drift).toBeLessThan(plain.bars.drift);
-      expect(stats.rough).toBeGreaterThan(0.5);
+    for (const { bars } of of('heavy')) {
+      expect(bars.speed).toBeGreaterThan(plain.bars.speed);
+      expect(bars.weight).toBeGreaterThan(plain.bars.weight);
+      for (const key of ['accel', 'grip', 'drift'] as const) expect(bars[key]).toBeLessThan(plain.bars[key]);
     }
-    for (const { stats, bars } of of('boost')) {
-      expect(stats.speed).toBeLessThan(plain.stats.speed);
-      expect(bars.boost).toBeGreaterThan(plain.bars.boost);
+    for (const { bars } of of('boost')) {
+      expect(bars.speed).toBeLessThan(plain.bars.speed);
+      expect(bars.boost).toBeGreaterThan(plain.bars.boost + 2);
     }
-    // Held in the same turn, a heavy car goes where it points and a drift car slips.
-    const slip = (id: string) => {
+    // Held in the same turn, a drift car slips and a heavy one runs wide.
+    const turn = (id: string) => {
       const car = make(id);
-      run(car, 3, input({ throttle: 1 }));
+      run(car, 12, input({ throttle: 1 }));
       run(car, 1, input({ throttle: 1, steer: 1 }));
-      return Math.abs(car.slipAngle);
+      return { slip: Math.abs(car.slipAngle), radius: car.speed / Math.abs(car.angular.y) };
     };
-    expect(slip('skate')).toBeGreaterThan(slip('skipper') * 1.3);
-    expect(slip('boulder')).toBeLessThan(slip('skipper'));
+    expect(turn('skate').slip).toBeGreaterThan(turn('skipper').slip * 1.3);
+    expect(turn('boulder').radius).toBeGreaterThan(turn('skipper').radius * 1.3);
+  });
+
+  it('heavy cars win on the straight, and boost cars pass them once lit', () => {
+    const top = (id: string, boost: boolean) => {
+      const car = make(id);
+      run(car, 14, input({ throttle: 1 }));
+      car.boost.stored = boost ? 3 : 0;
+      run(car, 3, input({ throttle: 1, boost }));
+      return car.speed;
+    };
+    expect(top('boulder', false)).toBeGreaterThan(top('mantis', false) * 1.15);
+    expect(top('mantis', true)).toBeGreaterThan(top('boulder', true) * 1.1);
   });
 
   it('feel different to drive: speed, pull, bends and slides', () => {
@@ -65,9 +84,9 @@ describe('the eight cars', () => {
       const all = BUGGIES.map((b) => measure(make(b.id)));
       return Math.max(...all) / Math.min(...all);
     };
-    const cruise = (car: Vehicle) => run(car, 8, input({ throttle: 1 }));
-    expect(spread((car) => (cruise(car), car.speed))).toBeGreaterThan(1.08);
-    expect(spread((car) => (run(car, 1, input({ throttle: 1 })), car.speed))).toBeGreaterThan(1.4);
+    const cruise = (car: Vehicle) => run(car, 12, input({ throttle: 1 }));
+    expect(spread((car) => (cruise(car), car.speed))).toBeGreaterThan(1.13);
+    expect(spread((car) => (run(car, 1, input({ throttle: 1 })), car.speed))).toBeGreaterThan(1.7);
     // Metres of road needed to come round, on the wheel alone and in a drift.
     const circle = (drift: boolean) => (car: Vehicle) => {
       cruise(car);

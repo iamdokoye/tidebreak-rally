@@ -9,6 +9,7 @@ import { BossFight } from './boss';
 import { Breakage } from './breakage';
 import { ItemWorld, type Item } from './items';
 import { landedOn } from './knockout';
+import { tuned, type Tune } from './loadout';
 import { AI_NAMES, BUGGIES } from './roster';
 import { defaultRules, MODES, type Rules, type Twist } from './rules';
 
@@ -18,6 +19,8 @@ export interface Entrant {
   driver: number;
   /** Which player drives it, or null for the computer. */
   player: string | null;
+  /** Points moved between the car's stats, if any. See `loadout.ts`. */
+  tune?: Tune;
   /** Which paint, when it is not simply the one for their place on the grid. */
   paint?: number;
 }
@@ -46,6 +49,8 @@ export interface RaceEvent {
 export interface Racer extends Entrant {
   id: number;
   vehicle: Vehicle;
+  /** Their car's own `stats.speed`, before anything the race adds to it. */
+  topSpeed: number;
   /** Metres driven past the start line, across all laps. */
   progress: number;
   place: number;
@@ -152,11 +157,11 @@ export class Race {
     this.clock = this.now;
     this.length = track.length;
     this.racers = entrants.map((entrant, id) => {
-      const vehicle = new Vehicle(track, { ...BUGGIES[entrant.buggy].stats });
+      const vehicle = new Vehicle(track, tuned(entrant.buggy, entrant.tune));
       // With no computers to pass on the way, players start side by side in pairs.
       vehicle.reset(MODES[rules.mode].computers ? track.gridPose(id) : track.gridPose(id, id >> 1));
       return {
-        ...entrant, id, vehicle, progress: vehicle.s - track.length, place: id + 1, finished: false, out: 0, knockLeft: 0, by: -1, knocks: 0, time: 0,
+        ...entrant, id, vehicle, topSpeed: vehicle.stats.speed, progress: vehicle.s - track.length, place: id + 1, finished: false, out: 0, knockLeft: 0, by: -1, knocks: 0, time: 0,
         bestLap: 0, lapStart: 0, items: [], itemDelay: 0, shield: 0, surge: 0,
       };
     });
@@ -227,10 +232,9 @@ export class Race {
       racer.shield = Math.max(0, racer.shield - dt);
       racer.surge = Math.max(0, racer.surge - dt);
       const human = racer.player !== null && !racer.finished ? inputs.get(racer.player) : undefined;
-      const spec = BUGGIES[racer.buggy].stats;
       const surging = racer.surge > 0 ? 1.24 : 1;
       if (racer.surge > 0) vehicle.boost.pad();
-      vehicle.stats.speed = (human ? spec.speed : spec.speed * this.ai[racer.id].pace(leader === -Infinity ? racer.progress : this.knockout ? nearest(racer.progress) : leader) * (racer.player ? 1 : (this.twist.pace ?? 1))) * surging;
+      vehicle.stats.speed = racer.topSpeed * (human ? 1 : this.ai[racer.id].pace(leader === -Infinity ? racer.progress : this.knockout ? nearest(racer.progress) : leader) * (racer.player ? 1 : (this.twist.pace ?? 1))) * surging;
       const given = human ?? this.ai[racer.id].read(this.items.things, this.items.capsules, dt, held);
       const list = Array.isArray(given) ? given : [given];
       // Online, each of the player's own steps is played exactly once: none while they are late, two to catch up.

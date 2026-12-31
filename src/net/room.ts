@@ -7,10 +7,12 @@ import { cleanPlayer, cleanSeat, decode, encodeInputs, encodeSnap, SEATS, type L
 
 /** No I, L or O, which are easy to misread. */
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
-const PREFIX = 'tidebreak-rally-11-';
+const PREFIX = 'tidebreak-rally-12-';
 const TIMEOUT = 5000;
 /** How long someone may take to connect before the lobby stops expecting them. */
 const PATIENCE = 15000;
+/** The matchmaker forgets a page it has not heard from for a minute. */
+const NAP = 30000;
 
 /**
  * How two browsers find a way to each other. STUN tells each its public address. When neither network lets the
@@ -144,8 +146,8 @@ const describe = (error: { type?: string }) => {
   }
 };
 
-const connectPeer = async (id?: string) => {
-  const options = { debug: 0, config: { iceServers: await iceServers(), iceTransportPolicy } };
+const connectPeer = async (id?: string, key: string = crypto.randomUUID()) => {
+  const options = { debug: 0, token: key, config: { iceServers: await iceServers(), iceTransportPolicy } };
   return new Promise<Peer>((resolve, reject) => {
     const peer = id ? new Peer(id, options) : new Peer(options);
     const failed = (e: { type?: string }) => {
@@ -165,10 +167,10 @@ const connectPeer = async (id?: string) => {
 };
 
 /** The free matchmaking server drops the odd connection, so try a few times before giving up. */
-async function openPeer(id?: string) {
+async function openPeer(id?: string, key?: string) {
   for (let tries = 1; ; tries++) {
     try {
-      return await connectPeer(id);
+      return await connectPeer(id, key);
     } catch (e) {
       const { type = '' } = e as { type?: string };
       if (tries === 3 || !['network', 'server-error', 'socket-error', 'socket-closed'].includes(type)) throw e;
@@ -183,12 +185,39 @@ function stayListed(peer: Peer) {
     if (peer.disconnected && !peer.destroyed) peer.reconnect();
   };
   peer.on('disconnected', () => setTimeout(again, 1500));
-  const awake = () => document.hidden || again();
+  let hidden = 0;
+  const awake = () => {
+    if (document.hidden) return void (hidden = Date.now());
+    // After a long sleep the line can look open though the matchmaker has hung up. Players already here are not touched.
+    if (hidden && Date.now() - hidden > NAP && peer.open) peer.disconnect();
+    hidden = 0;
+    again();
+  };
   document.addEventListener('visibilitychange', awake);
   window.addEventListener('online', again);
   peer.on('close', () => {
     document.removeEventListener('visibilitychange', awake);
     window.removeEventListener('online', again);
+  });
+}
+
+/** What a host needs to open the same room again after a reload. The matchmaker gives a code back only to its key. */
+export interface Ticket {
+  code: string;
+  key: string;
+}
+
+/**
+ * One tab at a time may host a code, since a copied tab carries the same ticket. The browser lets go of it when the
+ * page goes away, however that happens. Gives a way to let go sooner, or null if another tab has it.
+ */
+function claim(code: string): Promise<(() => void) | null> {
+  if (!navigator.locks) return Promise.resolve(() => {});
+  return new Promise((resolve) => {
+    // The page before a reload may take a moment to let go.
+    navigator.locks
+      .request(PREFIX + code, { signal: AbortSignal.timeout(1500) }, () => new Promise<void>((release) => resolve(release)))
+      .catch(() => resolve(null));
   });
 }
 
@@ -207,21 +236,46 @@ export class HostRoom {
   private arriving = new Set<DataConnection>();
   private load = 1;
 
-  private constructor(readonly code: string, private peer: Peer, public me: Player, public rules: Rules, private events: RoomEvents) {
+  private constructor(readonly ticket: Ticket, private peer: Peer, public me: Player, public rules: Rules, private events: RoomEvents, private release: () => void) {
     peer.on('connection', (c) => this.accept(c));
     // Losing the matchmaker does not touch a running race, but new or returning players need it.
     stayListed(peer);
     peer.on('error', () => {});
   }
 
+  get code() {
+    return this.ticket.code;
+  }
+
   static async open(me: Player, rules: Rules, events: RoomEvents) {
     for (let tries = 0; ; tries++) {
-      const code = makeCode();
       try {
-        return new HostRoom(code, await openPeer(PREFIX + code), me, rules, events);
+        return await HostRoom.at({ code: makeCode(), key: crypto.randomUUID() }, me, rules, events);
       } catch (e) {
         if ((e as { type?: string }).type !== 'unavailable-id' || tries > 4) throw new Error(describe(e as { type?: string }));
       }
+    }
+  }
+
+  /** The room this page hosted before it was reloaded, as phones do to pages left in the background. */
+  static async reopen(ticket: Ticket, me: Player, rules: Rules, events: RoomEvents): Promise<Room> {
+    try {
+      return await HostRoom.at(ticket, me, rules, events);
+    } catch (e) {
+      // Another tab is hosting it: this one is a copy, and joins like anyone else.
+      if ((e as { type?: string }).type === 'unavailable-id') return GuestRoom.join(ticket.code, me, events);
+      throw new Error(describe(e as { type?: string }));
+    }
+  }
+
+  private static async at(ticket: Ticket, me: Player, rules: Rules, events: RoomEvents) {
+    const release = await claim(ticket.code);
+    if (!release) throw { type: 'unavailable-id' };
+    try {
+      return new HostRoom(ticket, await openPeer(PREFIX + ticket.code, ticket.key), me, rules, events, release);
+    } catch (e) {
+      release();
+      throw e;
     }
   }
 
@@ -281,6 +335,7 @@ export class HostRoom {
     link.onClose = () => current() && this.lost(id);
     this.tell();
     if (this.game?.has(id)) this.enter(id, link);
+    else if (back) link.send({ t: 'menu' }); // the race they were in is over, or went with a reload of this page
     this.events.onNotice(`${this.nameOf(id)} ${known ? 'is back' : 'joined'}`);
   }
 
@@ -374,6 +429,7 @@ export class HostRoom {
 
   leave() {
     for (const { link } of this.guests.values()) link?.close();
+    this.release();
     setTimeout(() => this.peer.destroy(), 250);
   }
 }
@@ -475,7 +531,7 @@ export class GuestRoom {
         this.events.onTrouble(null);
         this.events.onStart();
         break;
-      case 'menu': this.game = null; this.events.onEnd(''); break;
+      case 'menu': this.game = null; this.events.onTrouble(null); this.events.onEnd(''); break;
       case 'bye': this.finish('The host closed the room.'); break;
       default: this.game?.receive(m);
     }

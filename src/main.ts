@@ -9,7 +9,7 @@ import { blockBrowserGestures } from './input/touch';
 import { noInput, type DriveInput } from './input/types';
 import { entrant, GuestGame, HostGame, type Game } from './net/games';
 import type { Player } from './net/protocol';
-import { cleanCode, GuestRoom, HostRoom, type Lobby, type Room, type RoomEvents } from './net/room';
+import { cleanCode, GuestRoom, HostRoom, type Lobby, type Room, type RoomEvents, type Ticket } from './net/room';
 import { followSite, invitedTo, playable } from './net/site';
 import { ITEM_NAMES, warningFor, type Warning } from './race/items';
 import { GhostRecorder, loadGhost, saveGhost, type GhostRun } from './race/ghost';
@@ -29,7 +29,7 @@ import { altLight, themes, type Theme } from './render/themes';
 import { MAPS, trackFor, type MapId } from './track/maps';
 import { changes, DebugPanel, restoreTuning, tunable } from './ui/debugPanel';
 import { Hud, ordinal } from './ui/hud';
-import { loadPlayer, loadProgress, loadRules, savePlayer, saveProgress, saveRules } from './ui/profile';
+import { loadPlayer, loadProgress, loadRules, loadTunes, savePlayer, saveProgress, saveRules, saveTunes } from './ui/profile';
 import { LoadingScreen } from './ui/loading';
 import { Screens, seatRows } from './ui/screens';
 import { SettingsStore } from './ui/settings';
@@ -40,6 +40,8 @@ const find = <T extends HTMLElement>(selector: string) => document.querySelector
 restoreTuning();
 const settings = new SettingsStore();
 const player = loadPlayer();
+/** This player's tuning of each car. */
+const tunes = loadTunes();
 /** What this player last chose. A guest's room uses the host's instead. */
 const rules = loadRules();
 /** Stars won in the championship. */
@@ -403,7 +405,7 @@ async function openRoom(text: string, open: (events: RoomEvents) => Promise<Room
     if (mine !== attempt) return made.leave(); // cancelled meanwhile
     room = made;
     history.replaceState(null, '', `#${made.code}`);
-    remembered(made.hosting ? '' : made.code);
+    remembered(made instanceof HostRoom ? made.ticket : null);
     if (made instanceof HostRoom) lobby = made.lobby;
     if (startWaiting && opened) return void begin(made.game!);
     if (made.hosting || heardLobby) toLobby();
@@ -412,19 +414,23 @@ async function openRoom(text: string, open: (events: RoomEvents) => Promise<Room
   }
 }
 
-const joinRoom = (code: string) =>
-  openRoom(`Joining ${code}…`, (events) => GuestRoom.join(code, player, events, (text) => opened && screens.current === 'busy' && screens.busy(text)));
+const roomRules = () => ({ ...rules, mode: rules.mode === 'trial' ? 'coop' : rules.mode });
+const joinRoom = (code: string) => {
+  const ticket = remembered();
+  if (ticket?.code === code) return openRoom(`Reopening ${code}…`, (events) => HostRoom.reopen(ticket, player, roomRules(), events));
+  return openRoom(`Joining ${code}…`, (events) => GuestRoom.join(code, player, events, (text) => opened && screens.current === 'busy' && screens.busy(text)));
+};
 // Closing or reloading the page frees the seat at once.
 window.addEventListener('pagehide', (e) => e.persisted || room?.leave());
 
 function leave() {
-  remembered('');
   if (!room) return toMenu();
   if (game && room instanceof HostRoom) {
     room.toLobby();
     return toLobby();
   }
   const leaving = room;
+  remembered(null);
   toMenu();
   leaving.leave();
 }
@@ -468,7 +474,7 @@ function settle(at: NonNullable<typeof attemptAt>) {
 let asked = false;
 
 /** On your own: a race or a knockout, against the computers. */
-const solo = () => void begin(new HostGame(trackFor(rules.map), [{ ...player }], changes(), alone(rules)));
+const solo = () => void begin(new HostGame(trackFor(rules.map), [{ ...player, tune: tunes[player.buggy] }], changes(), alone(rules)));
 
 /** Host only: go again in the next mode along. */
 function swapMode() {
@@ -480,7 +486,7 @@ function swapMode() {
   room.start();
 }
 
-const screens = new Screens(find('#screens'), player, rules, stars, {
+const screens = new Screens(find('#screens'), player, rules, stars, tunes, {
   race: solo,
   stage: enter,
   chapter: (chapter) => void visit([player], { ...rules, mode: 'coop', map: CHAPTERS[chapter].map }),
@@ -490,8 +496,9 @@ const screens = new Screens(find('#screens'), player, rules, stars, {
     else if (!room && next.map !== map) void visit([player], { ...next, mode: 'coop' });
   },
   swap: swapMode,
-  host: () => void openRoom('Creating a room…', (events) => HostRoom.open(player, { ...rules, mode: rules.mode === 'trial' ? 'coop' : rules.mode }, events)),
+  host: () => void openRoom('Creating a room…', (events) => HostRoom.open(player, roomRules(), events)),
   join: (code) => void joinRoom(code),
+  tune: () => saveTunes(tunes),
   change: (p) => {
     savePlayer(p);
     if (room) room.update({ ...p });
@@ -779,18 +786,19 @@ function render(alpha: number, frameDt: number, realDt: number) {
 
 startLoop(step, render, () => (paused() ? 0 : pace()), () => !!room && !!game);
 
-// A shared link joins its room, and so does a guest who reloads.
-const RETURN = 'tidebreak.room';
+// A shared link joins its room, and so does a guest who reloads. A host who reloads opens theirs again.
+const RETURN = 'tidebreak.hosting';
 function followLink(invite = '') {
   const code = cleanCode(invite || location.hash);
   if (code.length !== 4 || code === room?.code || game) return;
   screens.fillCode(code);
   void joinRoom(code);
 }
-function remembered(code?: string) {
+/** The room this tab hosts, kept for a reload. */
+function remembered(ticket?: Ticket | null): Ticket | null {
   try {
-    if (code !== undefined) sessionStorage.setItem(RETURN, code);
-    return sessionStorage.getItem(RETURN);
+    if (ticket !== undefined) sessionStorage.setItem(RETURN, JSON.stringify(ticket));
+    return JSON.parse(sessionStorage.getItem(RETURN) ?? 'null');
   } catch {
     return null;
   }

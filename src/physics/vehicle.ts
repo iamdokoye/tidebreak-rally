@@ -236,6 +236,8 @@ export class Vehicle {
     if (this.immuneLeft > 0) return false;
     if (push) this.velocity.addScaledVector(this.a.set(push.x, push.y, push.z), 1 / this.stats.weight);
     this.stun = kind;
+    // Heavy cars shake a hit off sooner.
+    seconds *= this.stats.weight ** -0.3;
     this.stunLeft = seconds;
     this.immuneLeft = seconds + config.race.immuneTime;
     this.boost.cut();

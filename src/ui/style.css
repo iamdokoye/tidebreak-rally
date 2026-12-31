@@ -290,9 +290,29 @@ body[data-screen='title'] .gear, body[data-screen='help'] .gear, body[data-scree
 .screen .kinds button { flex: 1 1 auto; min-height: 36px; padding: 0 2px; font-size: 14px; white-space: nowrap; }
 .perk { display: grid; gap: 3px; align-content: start; min-height: 60px; margin: 0; text-align: center; font-size: 15px; line-height: 1.3; }
 .bars { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 7px 14px; padding: 2px 0 6px; font-size: 13px; font-weight: 600; }
-.bars i { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+.bars i { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; }
 .bars u { height: 9px; background: rgb(255 255 255 / 0.15); transform: skewX(-20deg); transition: background 0.15s; }
 .bars u.on { background: linear-gradient(90deg, var(--sun), var(--gold)); }
+/* Tuning takes the place of the car's description. */
+.garage:not(.tuning) .tuner, .garage.tuning > :is(.kinds, .perk, .bars, .driver, .name, .stock) { display: none; }
+.screen .garage > button.stock { min-height: 40px; flex-shrink: 0; }
+.tuner { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.tuner p { display: grid; gap: 3px; margin: 0; text-align: center; }
+.tuner p b { font-size: 17px; }
+.tuner section { display: grid; gap: 5px; }
+.stat { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 10px; }
+.screen .stat button { min-height: 42px; padding: 0; font-size: 22px; line-height: 1; }
+.screen .tuner [aria-disabled='true'] { opacity: 0.35; }
+.stat > div { display: grid; gap: 6px; }
+.stat span { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 600; }
+.screen .stat small { font-size: 12px; font-weight: 500; }
+.stat i { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; }
+.stat u { height: 10px; background: rgb(255 255 255 / 0.15); transform: skewX(-20deg); }
+.stat u.on { background: linear-gradient(90deg, var(--sun), var(--gold)); }
+:is(.bars, .stat) u.more { background: var(--cyan); }
+:is(.bars, .stat) u.half { background: linear-gradient(90deg, var(--gold) 50%, rgb(255 255 255 / 0.15) 50%); }
+:is(.bars, .stat) u.more.half { background: linear-gradient(90deg, var(--cyan) 50%, rgb(255 255 255 / 0.15) 50%); }
+.stat u.less { box-shadow: inset 0 0 0 1px rgb(255 154 168 / 0.8); }
 .help { gap: 16px; }
 .screen.help { width: min(860px, calc(100vw - 24px)); }
 .help p { max-width: 68ch; margin: 0; line-height: 1.5; }
@@ -442,7 +462,15 @@ body.calm .verdict .stars u.on { animation: none; }
   .picker.big b { font-size: 23px; }
   .screen .kinds button { min-height: 32px; font-size: 12px; }
   .perk { min-height: 34px; font-size: 13px; }
-  .perk small { display: none; }
+  .perk small, .tuner p small, .tuner h3 { display: none; }
+  /* The points stay in sight while the stats scroll. */
+  .tuner p { position: sticky; top: -10px; z-index: 1; padding: 4px 0; background: #1b1538; }
+  .tuner p b { font-size: 15px; }
+  .tuner, .tuner section { gap: 5px; }
+  .stat { grid-template-columns: 40px minmax(0, 1fr) 40px; gap: 8px; }
+  .screen .stat button { min-height: 40px; }
+  .stat span { font-size: 13px; }
+  .screen .stat small { font-size: 11px; }
   .bars { gap: 4px 10px; padding: 0; font-size: 12px; }
   .bars u { height: 7px; }
   .name { grid-template-columns: auto 1fr; align-items: center; gap: 10px; }

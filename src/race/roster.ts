@@ -1,3 +1,4 @@
+import { clamp } from '../core/math';
 import { STANDARD, type Stats } from '../physics/vehicle';
 
 /** What a car is for. The picker groups them by this, starter first. */
@@ -13,36 +14,50 @@ export interface BuggySpec {
   perk: string;
   cost: string;
   stats: Stats;
-  /** 1 to 5, for the select screen. */
-  bars: { speed: number; accel: number; grip: number; drift: number; weight: number; boost: number };
+  /** 1 to 10, for the select screen. Every car's add up to about the same, so none is simply better. */
+  bars: Record<Stat, number>;
 }
 
-const five = (value: number, low: number, high: number) => Math.round(1 + 4 * Math.min(1, Math.max(0, (value - low) / (high - low))));
-/** Worked out from the car's real numbers, so the bars can never promise something else. */
-const bars = (s: Stats): BuggySpec['bars'] => ({
-  speed: five(s.speed, 0.96, 1.05), accel: five(s.accel, 0.78, 1.35), grip: five(s.handling * s.grip ** 0.5, 0.65, 1.45), drift: five(s.slide * s.charge ** 0.3, 0.78, 1.28),
-  weight: five(s.weight, 0.4, 1.7), boost: five(s.tank * s.thrust, 0.45, 1.9),
+/** What 1 and 10 stand for on each bar. With `times`, every step is so many times more, not so much more. */
+export const SCALE = {
+  speed: { low: 0.895, high: 1.11 }, accel: { low: 0.5, high: 1.4 }, grip: { low: 0.5, high: 1.4 }, drift: { low: 0.72, high: 1.224 },
+  weight: { low: 0.6, high: 1.9, times: true }, boost: { low: 0.55, high: 2.1, times: true },
+} as const;
+export type Stat = keyof typeof SCALE;
+const ten = (stat: Stat, value: number) => {
+  const { low, high, ...more } = SCALE[stat];
+  const share = 'times' in more ? Math.log(value / low) / Math.log(high / low) : (value - low) / (high - low);
+  return Math.round(1 + 9 * clamp(share, 0, 1));
+};
+/** The one number behind each bar. */
+export const measure = (s: Stats): Record<Stat, number> => ({
+  speed: s.speed, accel: s.accel, grip: s.handling * s.grip ** 0.5, drift: s.slide * s.charge ** 0.3, weight: s.weight, boost: s.tank * s.thrust,
 });
+/** Worked out from the car's real numbers, so the bars can never promise something else. */
+export const barsOf = (s: Stats): Record<Stat, number> => {
+  const all = measure(s);
+  return Object.fromEntries((Object.keys(all) as Stat[]).map((k) => [k, ten(k, all[k])])) as Record<Stat, number>;
+};
 
 const car = (id: string, name: string, kind: CarClass, perk: string, cost: string, given: Partial<Stats>): BuggySpec => {
   const stats = { ...STANDARD, ...given };
-  return { id, name, kind, perk, cost, stats, bars: bars(stats) };
+  return { id, name, kind, perk, cost, stats, bars: barsOf(stats) };
 };
 
 /**
- * Balanced cars have no weak spot. Drift cars lose speed in a bend unless they slide round it, which they do best.
- * Heavy cars are slow but hold their speed in bends on any ground and shove hard. Boost cars are plain until the tank is lit.
- * Saved choices and rooms refer to cars by position, so add new ones at the end.
+ * Balanced cars have no weak spot. Drift cars slip and lose speed in a bend unless they slide round it, which fills their tank fast.
+ * Heavy cars are the fastest on a straight and shove hard, but take long to get there and turn wide. Boost cars are slow until the
+ * tank is lit. Saved choices and rooms refer to cars by position, so add new ones at the end.
  */
 export const BUGGIES: BuggySpec[] = [
   car('skipper', 'All-Rounder', 'balanced', 'Good at everything.', 'No weak spots. Start here.', {}),
-  car('mantis', 'Sprinter', 'boost', 'Strongest boost, from a big tank.', 'Slow when the tank is empty.', { speed: 0.97, accel: 1.05, grip: 0.9, weight: 0.8, slide: 0.95, tank: 1.35, thrust: 1.5 }),
-  car('boulder', 'Bruiser', 'heavy', 'Most grip of all, and very hard to move.', 'Low top speed. Drifts badly.', { speed: 0.965, accel: 0.84, handling: 1.22, grip: 1.6, weight: 1.9, slide: 0.78, rough: 0.7, wet: 0.8, ram: 1.2, ramCharge: 0.3, tank: 1.2, thrust: 1.25 }),
-  car('skate', 'Drifter', 'drift', 'Highest top speed, and the best slides.', 'Slow to get going, with a weak boost.', { speed: 1.05, accel: 0.78, handling: 0.88, grip: 0.6, weight: 0.95, charge: 1.1, slide: 1.22, thrust: 0.7, tank: 0.75 }),
-  car('hairpin', 'Hairpin', 'drift', 'Fastest start, and slides fill the tank quickest.', 'Least grip of all. Hard to hold straight.', { speed: 0.995, accel: 1.4, handling: 0.94, grip: 0.5, weight: 0.8, charge: 1.4, slide: 1.2 }),
-  car('ram', 'Ram', 'heavy', 'Hits hardest, and hits fill its tank.', 'Slow to pick up speed. Drifts badly.', { speed: 0.98, accel: 0.84, handling: 1.1, grip: 1.3, weight: 1.55, slide: 0.86, rough: 0.6, wet: 0.5, ram: 1.4, ramCharge: 0.4 }),
-  car('rally', 'Rally', 'balanced', 'Sure-footed on road, sand and water alike.', 'Lower top speed.', { speed: 0.99, accel: 1.18, handling: 1.1, grip: 1.15, rough: 0.5, wet: 0.6 }),
-  car('hopper', 'Hopper', 'boost', 'Quick off the line. Jumps and landings fill its tank.', 'Lightest car, so it gets thrown about.', { speed: 0.975, accel: 1.25, handling: 1.05, grip: 0.8, weight: 0.65, tank: 1.25, thrust: 1.35, hop: 1.15, air: 1.6, land: 0.35 }),
+  car('mantis', 'Sprinter', 'boost', 'Strongest boost by far.', 'Slowest of all when the tank is empty.', { speed: 0.94, handling: 0.97, grip: 0.9, weight: 0.76, tank: 1.25, thrust: 2 }),
+  car('boulder', 'Bruiser', 'heavy', 'Highest top speed, and almost impossible to move.', 'Very slow to get going. Turns wide and drifts badly.', { speed: 1.1, accel: 0.5, handling: 0.64, grip: 0.8, weight: 1.9, slide: 0.88, rough: 0.4, wet: 0.4, ram: 1.2, ramCharge: 0.3, tank: 2.4, thrust: 0.45 }),
+  car('skate', 'Drifter', 'drift', 'Fast, with the widest slides, and they fill the tank.', 'Slips wide in bends unless it drifts.', { speed: 1.015, accel: 0.9, handling: 0.78, grip: 0.6, weight: 0.88, charge: 1.3, slide: 1.2, tank: 1.15 }),
+  car('hairpin', 'Hairpin', 'drift', 'Fastest start, and slides fill the tank quickest.', 'Little grip, and easily shoved.', { speed: 0.985, accel: 1.3, handling: 0.95, grip: 0.55, weight: 0.68, charge: 1.7, slide: 1.16, tank: 0.78, thrust: 1.15 }),
+  car('ram', 'Ram', 'heavy', 'Hits hardest, and hits fill its tank.', 'Slow to pick up speed. Turns wide.', { speed: 1.04, accel: 0.65, handling: 0.84, grip: 1.1, weight: 1.6, slide: 0.89, rough: 0.4, wet: 0.4, ram: 1.4, ramCharge: 0.4, tank: 1.5, thrust: 0.65 }),
+  car('rally', 'Rally', 'balanced', 'Sure-footed on road, sand and water alike.', 'Weak boost.', { speed: 0.99, accel: 1.1, handling: 1.08, grip: 1.05, slide: 0.95, rough: 0.5, wet: 0.6, tank: 0.92, thrust: 0.95 }),
+  car('hopper', 'Hopper', 'boost', 'Quick off the line. Jumps and landings fill its tank.', 'Low top speed. Lightest car, so it gets thrown about.', { speed: 0.955, accel: 1.2, handling: 1.15, grip: 0.92, weight: 0.6, slide: 0.945, tank: 1.05, thrust: 1.55, hop: 1.15, air: 1.6, land: 0.35 }),
 ];
 
 /** Drivers are looks only; the car sets how it drives. */

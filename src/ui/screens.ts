@@ -4,7 +4,8 @@ import { cleanCode } from '../net/room';
 import { roomLink } from '../net/site';
 import { cleanPlayer, SEATS, type Player } from '../net/protocol';
 import { formatTime, seatOf, type Race } from '../race/race';
-import { BUGGIES, CLASSES, DRIVERS, PAINT, paintOf, type CarClass } from '../race/roster';
+import { level, moved, nextPrice, PARTS, spare, STOCK, type Tune } from '../race/loadout';
+import { BUGGIES, CLASSES, DRIVERS, PAINT, paintOf, type CarClass, type Stat } from '../race/roster';
 import { alone, LEVELS, MODES, ROOM_MODES, SOLO, type Rules } from '../race/rules';
 import { loadGhost } from '../race/ghost';
 import { loadTimes, type Time } from '../race/times';
@@ -26,6 +27,8 @@ export interface ScreenActions {
   join: (code: string) => void;
   /** Name, buggy or driver changed. */
   change: (player: Player) => void;
+  /** A car was tuned. */
+  tune: () => void;
   /** Map, mode or difficulty changed. */
   rules: (rules: Rules) => void;
   /** Rematch in the other mode. */
@@ -111,6 +114,18 @@ const KINDS = Object.keys(CLASSES) as CarClass[];
 const LINE_UP = KINDS.flatMap((kind) => BUGGIES.map((_, i) => i).filter((i) => BUGGIES[i].kind === kind));
 
 const BARS = [['speed', 'Speed'], ['accel', 'Acceleration'], ['grip', 'Grip'], ['drift', 'Drift'], ['weight', 'Weight'], ['boost', 'Boost']] as const;
+const SEGMENTS = '<u></u>'.repeat(10);
+const LABELS = Object.fromEntries(BARS) as Record<Stat, string>;
+
+/** Light a bar up to `now`, to half a segment, and mark what tuning added or took. */
+function fillBar(bar: Element, now: number, stock: number) {
+  bar.querySelectorAll('u').forEach((u, i) => {
+    u.classList.toggle('on', i < now);
+    u.classList.toggle('half', now - i === 0.5);
+    u.classList.toggle('more', i >= stock && i < now);
+    u.classList.toggle('less', i < stock && i >= Math.floor(now));
+  });
+}
 
 /** Menu, joining, lobby and results. The parked buggies behind them are the real 3D scene. */
 export class Screens {
@@ -122,7 +137,7 @@ export class Screens {
   private chapter: number;
   private stage: number;
 
-  constructor(root: HTMLElement, private player: Player, private rules: Rules, private progress: Progress, private actions: ScreenActions) {
+  constructor(root: HTMLElement, private player: Player, private rules: Rules, private progress: Progress, private tunes: Tune[], private actions: ScreenActions) {
     this.chapter = currentChapter(progress);
     this.stage = nextStage(progress, this.chapter);
     root.innerHTML = `
@@ -157,8 +172,15 @@ export class Screens {
               <div aria-live="polite"><h3 data-el="buggyCount"></h3><b data-el="buggy"></b></div>
               <button type="button" data-pick="buggy" data-by="1" aria-label="Next car">${ARROW}</button></div>
             <p class="perk"><b data-el="perk"></b><small data-el="cost"></small></p>
-            <div class="bars">${BARS.map(([key, label]) => `<span>${label}</span><i data-bar="${key}">${'<u></u>'.repeat(5)}</i>`).join('')}</div>
-            <div class="picker"><button type="button" data-pick="driver" data-by="-1" aria-label="Previous driver">${ARROW}</button>
+            <div class="bars">${BARS.map(([key, label]) => `<span>${label}</span><i data-bar="${key}">${SEGMENTS}</i>`).join('')}</div>
+            <button type="button" class="stock" data-do="tuning" data-el="tuneButton">Tune this car</button>
+            <small class="stock" data-el="tuneNote">Your tuning only counts in quick races so far.</small>
+            <div class="tuner">
+              <p aria-live="polite"><b data-el="points"></b><small>Take points from one stat to raise another. Levels 9 and 10 cost double.</small></p>
+              ${PARTS.map((part) => `<section role="group" aria-label="${part.name}"><h3>${part.name}</h3>${part.stats.map((stat) => `<div class="stat"><button type="button" data-stat="${stat}" data-by="-1" aria-label="Lower ${LABELS[stat].toLowerCase()}">−</button><div><span>${LABELS[stat]}<small data-price="${stat}"></small></span><i data-tune="${stat}" role="img">${SEGMENTS}</i></div><button type="button" data-stat="${stat}" data-by="1" aria-label="Raise ${LABELS[stat].toLowerCase()}">+</button></div>`).join('')}</section>`).join('')}
+              <div class="row"><button type="button" data-do="stockTune" data-el="stockButton">Reset</button><button type="button" class="go" data-do="tuning">Done</button></div>
+            </div>
+            <div class="picker driver"><button type="button" data-pick="driver" data-by="-1" aria-label="Previous driver">${ARROW}</button>
               <div><h3>Driver (looks only)</h3><b data-el="driver"></b></div>
               <button type="button" data-pick="driver" data-by="1" aria-label="Next driver">${ARROW}</button></div>
             <label class="name"><h3>Your name</h3><input data-el="name" maxlength="12" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
@@ -235,7 +257,7 @@ export class Screens {
 
     const run: Record<string, () => void> = {
       race: actions.race, championship: () => this.showChampionship(), stage: () => actions.stage(this.chapter, this.stage), host: actions.host, start: actions.start, rematch: actions.rematch, swap: actions.swap, leave: actions.leave,
-      askJoin: () => this.show('join'), join: () => join(), setup: () => this.show('home'), title: () => this.show('title'), help: () => this.show('help'), settings: actions.settings, share: () => void this.share(),
+      askJoin: () => this.show('join'), join: () => join(), setup: () => this.show('home'), title: () => this.show('title'), help: () => this.show('help'), settings: actions.settings, tuning: () => this.openTuner(!this.garage.classList.contains('tuning')), stockTune: () => this.tune(STOCK), share: () => void this.share(),
     };
     root.addEventListener('click', (e) => {
       const button = (e.target as Element).closest('button');
@@ -263,6 +285,10 @@ export class Screens {
         const order = key === 'buggy' ? LINE_UP : DRIVERS.map((_, i) => i).filter((i) => !DRIVERS[i].boss || wonDrivers(this.progress).includes(i));
         const at = order.indexOf(this.player[key]) + Number(button.dataset.by) + order.length;
         this.change({ [key]: order[at % order.length] });
+      }
+      if (button.dataset.stat) {
+        const next = moved(this.player.buggy, this.tunes[this.player.buggy], button.dataset.stat as Stat, Number(button.dataset.by) as 1 | -1);
+        if (next) this.tune(next);
       }
       if (button.dataset.kind && button.dataset.kind !== BUGGIES[this.player.buggy].kind) this.change({ buggy: LINE_UP.find((i) => BUGGIES[i].kind === button.dataset.kind)! });
     });
@@ -319,6 +345,7 @@ export class Screens {
     if (name === 'home') this.el.homeGarage.append(this.garage);
     if (name === 'championship') this.el.championshipGarage.append(this.garage);
     if (name === 'lobby') this.el.lobbyGarage.append(this.garage);
+    this.openTuner(false);
     document.body.dataset.screen = name ?? 'none';
     if (name === 'join' && matchMedia('(pointer: fine)').matches) this.el.code.focus();
   }
@@ -454,7 +481,45 @@ export class Screens {
     this.el.cost.textContent = buggy.cost;
     this.garage.querySelectorAll<HTMLElement>('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === buggy.kind)));
     this.el.driver.textContent = driver.name;
-    for (const [key] of BARS) this.garage.querySelectorAll(`[data-bar="${key}"] u`).forEach((u, i) => u.classList.toggle('on', i < buggy.bars[key]));
+    // Rooms and the championship run every car as it comes.
+    const quick = this.current !== 'lobby' && this.current !== 'championship';
+    const tune = this.tunes[this.player.buggy];
+    const isStock = tune.every((n) => n === 0);
+    this.el.tuneButton.hidden = !quick;
+    this.el.tuneButton.textContent = isStock ? 'Tune this car' : 'Change tuning';
+    this.el.tuneNote.hidden = quick || isStock;
+    const left = spare(this.player.buggy, tune);
+    this.el.points.textContent = left > 0 ? `${left} ${left === 1 ? 'point' : 'points'} to spend` : isStock ? 'As it comes' : 'All points spent';
+    this.el.stockButton.setAttribute('aria-disabled', String(isStock));
+    for (const [key] of BARS) {
+      const stock = buggy.bars[key];
+      const now = level(this.player.buggy, tune, key);
+      fillBar(this.garage.querySelector(`[data-bar="${key}"]`)!, quick ? now : stock, stock);
+      const bar = this.garage.querySelector(`[data-tune="${key}"]`)!;
+      fillBar(bar, now, stock);
+      bar.setAttribute('aria-label', `${now} of 10${now === stock ? '' : `, was ${stock}`}`);
+      const price = nextPrice(this.player.buggy, tune, key);
+      this.garage.querySelector(`[data-price="${key}"]`)!.textContent = price > 1 ? `${price} points` : price === 0 ? 'Max' : '';
+      // Not `disabled`, which would throw the keyboard off the button on the last step.
+      this.garage.querySelectorAll<HTMLElement>(`[data-stat="${key}"]`).forEach((b) => b.setAttribute('aria-disabled', String(!moved(this.player.buggy, tune, key, Number(b.dataset.by) as 1 | -1))));
+    }
+  }
+
+  private tune(tune: Tune) {
+    this.tunes[this.player.buggy] = tune;
+    this.drawGarage();
+    this.actions.tune();
+  }
+
+  /** Swap the car's description for the points, or back. */
+  private openTuner(open: boolean) {
+    const swapped = this.garage.classList.contains('tuning') !== open;
+    const inside = this.garage.contains(document.activeElement);
+    this.garage.classList.toggle('tuning', open);
+    this.garage.scrollTop = 0;
+    this.drawGarage();
+    // The button just pressed is gone, so move on to the one that undoes it.
+    if (swapped && inside) this.garage.querySelector<HTMLElement>(open ? '.tuner .go' : '[data-el="tuneButton"]')?.focus({ preventScroll: true });
   }
 
   private async share() {
