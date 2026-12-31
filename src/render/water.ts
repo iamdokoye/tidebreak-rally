@@ -1,13 +1,22 @@
-import { DataTexture, DataUtils, HalfFloatType, LinearFilter, Mesh, PlaneGeometry, RGFormat, ShaderMaterial, Vector2 } from 'three';
+import { DataTexture, DataUtils, HalfFloatType, LinearFilter, Mesh, PlaneGeometry, RGFormat, ShaderMaterial, Vector2, type WebGLRenderer } from 'three';
 import { dimensions } from '../config';
 import type { Track } from '../track/track';
 import { color } from './palette';
 import type { Theme } from './themes';
+import { MIRROR_GLSL, mirrored } from './mirror';
 import { openness } from './ground';
 
 /** The sea and the cave pools. Reads the island's heights, so depth colour and foam follow the real shoreline. */
 export class Water {
   readonly mesh: Mesh<PlaneGeometry, ShaderMaterial>;
+
+  /** Land heights and open sky, one texel per grid point. */
+  readonly heights: DataTexture;
+  /** Seconds since any of it was in view and not behind something. */
+  unseen = 0;
+  /** The graphics chip's answer to that arrives a frame or two after it is asked. */
+  private asked: { gl: WebGL2RenderingContext; query: WebGLQuery } | null = null;
+  private asking = false;
 
   constructor(track: Track, theme: Theme) {
     // Red: land height. Green: how much sky is overhead, so pools in the cave stay dark.
@@ -27,9 +36,11 @@ export class Water {
     const heights = new DataTexture(data, track.cols, track.rows, RGFormat, HalfFloatType);
     heights.minFilter = heights.magFilter = LinearFilter;
     heights.needsUpdate = true;
+    this.heights = heights;
     const material = new ShaderMaterial({
       transparent: true,
       uniforms: {
+        ...mirrored,
         time: { value: 0 },
         heights: { value: heights },
         origin: { value: new Vector2(track.bounds.minX, track.bounds.minZ) },
@@ -55,6 +66,7 @@ export class Water {
         uniform vec2 origin, grid;
         uniform vec3 shallow, deep, horizon, warm, sky, sunColor, sunDirection;
         varying vec3 vWorld;
+        ${MIRROR_GLSL}
         vec2 slope(vec2 p) {
           vec2 s = vec2(0.0);
           s += vec2(0.8, 0.6) * cos(dot(p, vec2(0.8, 0.6)) * 0.55 + time * 1.1) * 0.05;
@@ -77,7 +89,9 @@ export class Water {
           vec3 c = mix(shallow, deep, smoothstep(0.3, 6.5, depth + s.x * 4.0));
           float fresnel = 0.03 + 0.75 * pow(1.0 - max(dot(n, v), 0.0), 4.5);
           float towards = max(dot(normalize(-v.xz), normalize(sunDirection.xz)), 0.0);
-          c = mix(c, mix(sky, mix(horizon, warm, towards), 0.6), fresnel);
+          // The real reflection where there is one, broken up by the waves; the colour of the sky elsewhere.
+          vec4 seen = mirrorAt(vWorld, s * vec2(0.35, 0.5) * calm, 0.6);
+          c = mix(c, mix(mix(sky, mix(horizon, warm, towards), 0.6), seen.rgb, seen.a), fresnel);
           float glint = pow(max(dot(n, normalize(v + sunDirection)), 0.0), 240.0);
           c += sunColor * glint * 1.8;
 
@@ -100,9 +114,44 @@ export class Water {
     });
     this.mesh = new Mesh(new PlaneGeometry(5600, 5600).rotateX(-Math.PI / 2), material);
     this.mesh.position.y = dimensions.waterLevel;
+    // It is see-through, so it is drawn after everything solid that could hide it.
+    this.mesh.onBeforeRender = (renderer: WebGLRenderer) => {
+      if (this.asked) return;
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const query = gl.createQuery();
+      if (!query) return;
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, query);
+      this.asked = { gl, query };
+      this.asking = true;
+    };
+    this.mesh.onAfterRender = () => {
+      if (this.asking) this.asked!.gl.endQuery(this.asked!.gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+      this.asking = false;
+    };
   }
 
-  update(time: number) {
+  /** Another hour of the day. */
+  relight(theme: Theme) {
+    const u = (this.mesh.material as ShaderMaterial).uniforms;
+    u.horizon.value.copy(color(theme.sky.haze));
+    u.warm.value.copy(color(theme.sky.warm));
+    u.sky.value.copy(color(theme.sky.top));
+    u.sunColor.value.copy(color(theme.sunColor));
+    u.sunDirection.value = theme.sun;
+  }
+
+  update(time: number, dt: number) {
     this.mesh.material.uniforms.time.value = time;
+    // Still waiting for an answer says nothing either way.
+    if (!this.asked) this.unseen += dt;
+    else if (this.asked.gl.getQueryParameter(this.asked.query, this.asked.gl.QUERY_RESULT_AVAILABLE)) {
+      this.unseen = this.asked.gl.getQueryParameter(this.asked.query, this.asked.gl.QUERY_RESULT) ? 0 : this.unseen + dt;
+      this.forget();
+    }
+  }
+
+  forget() {
+    this.asked?.gl.deleteQuery(this.asked.query);
+    this.asked = null;
   }
 }

@@ -43,6 +43,8 @@ export interface MenuActions {
   /** Null in the public game. */
   tuning: (() => void) | null;
   quit: () => void;
+  /** Start this race again. */
+  restart: () => void;
   onToggle: (open: boolean) => void;
 }
 
@@ -73,6 +75,7 @@ export class SettingsMenu {
           <p class="note" role="status"></p>
           <footer>
             <button type="button" data-do="reset">Back to track</button>
+            <button type="button" data-do="restart">Restart</button>
             <button type="button" data-do="quit">Leave race</button>
             ${actions.tuning ? '<button type="button" data-do="tuning">Tuning panel</button>' : ''}
           </footer>
@@ -86,6 +89,7 @@ export class SettingsMenu {
     const on = (what: string, run: () => void) => root.querySelector(`[data-do="${what}"]`)?.addEventListener('click', run);
     on('close', () => this.toggle(false));
     on('reset', () => (this.actions.reset(), this.toggle(false)));
+    on('restart', () => (this.toggle(false), this.actions.restart()));
     on('quit', () => (this.toggle(false), this.actions.quit()));
     on('tuning', () => (this.actions.tuning?.(), this.toggle(false)));
 
@@ -124,7 +128,8 @@ export class SettingsMenu {
   }
 
   /** Race-only buttons are pointless in the menus. */
-  setRacing(racing: boolean) {
+  setRacing(racing: boolean, alone = false) {
+    this.sheet.querySelector<HTMLElement>('[data-do="restart"]')!.hidden = !(racing && alone);
     for (const what of ['reset', 'quit']) this.sheet.querySelector<HTMLElement>(`[data-do="${what}"]`)!.hidden = !racing;
     this.sheet.querySelector('.primary')!.textContent = racing ? 'Resume' : 'Done';
   }

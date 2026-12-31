@@ -1,6 +1,7 @@
 import type { Vector3 } from 'three';
 import { dimensions } from '../config';
 import { clamp, lerp } from '../core/math';
+import { BREAKS, type Breakable } from './breakables';
 import { Ribbon, type Gap, type Node, type OnRibbon, type SectionStyle, type Surface } from './ribbon';
 
 export interface GroundHit {
@@ -37,6 +38,33 @@ export interface RoadSpot {
   shortcut: number;
 }
 
+/** Something big that goes back and forth across the road, always at the same place at the same moment for everyone. */
+export interface Mover {
+  kind: 'crab' | 'weight';
+  /** Metres along the lap. */
+  s: number;
+  /** How far it goes either side of the middle, and how long there and back takes. */
+  reach: number;
+  period: number;
+  phase: number;
+  radius: number;
+  height: number;
+}
+
+/** A weight's chain, and how high it is hung so that the weight just clears the road. */
+export const SWING = { chain: 8.4, top: 8.7 };
+
+/** Where the road passes over itself. */
+interface Crossing {
+  x: number;
+  z: number;
+  lower: number;
+  upper: number;
+  /** Anything higher than this is on the bridge. */
+  mid: number;
+}
+const CROSSING = 32;
+
 /** A block of the city. `x`/`z` half extents, and the way its front faces. */
 export interface Building {
   x: number;
@@ -62,6 +90,14 @@ export interface Layout {
   land: (x: number, z: number, natural: number, beyond: number, inside: boolean) => number;
   /** Boost pads: metres along the lap and to the right. The first pair before the main gap is what computer drivers line up with. */
   pads: (track: Track) => [s: number, v: number][];
+  /** Shortcuts that a tide covers and uncovers: which one, how long a full tide takes and when the first comes in. */
+  tides?: { shortcut: number; period: number; first: number }[];
+  /** The tides, lakes and streams are molten rock instead of water. The sea never is. */
+  lava?: boolean;
+  /** Round pools above the level of the sea. Too deep to drive out of. */
+  lakes?: { x: number; z: number; radius: number; level: number }[];
+  /** Lava running down open land, as lines of points in the layout's own scale. Slow to cross, but harmless otherwise. */
+  streams?: { points: [x: number, z: number][]; width: number }[];
   /** Rows of four item capsules, near these points. */
   capsules: [x: number, z: number][];
   dress: (track: Track) => void;
@@ -83,6 +119,8 @@ export const smooth = (a: number, b: number, v: number) => {
 export class Track {
   readonly main: Ribbon;
   readonly shortcuts: { name: string; ribbon: Ribbon; fromS: number; toS: number }[];
+  readonly lakes: { x: number; z: number; radius: number; level: number }[];
+  readonly streams: { points: [x: number, z: number][]; width: number }[];
   readonly ribbons: Ribbon[];
   readonly length: number;
   readonly bounds: Layout['bounds'];
@@ -94,18 +132,29 @@ export class Track {
   readonly rocks: Place[] = [];
   readonly huts: Place[] = [];
   readonly crates: Place[] = [];
+  /** Everything else standing about, by kind. */
+  readonly stands: Record<string, Place[]> = {};
+  readonly movers: Mover[] = [];
+  /** What a car can drive through. Each race keeps its own account of which are down. */
+  readonly breakables: Breakable[] = [];
+  /** Race time, for whatever moves or changes during a race. Kept by the race itself. */
+  clock = 0;
   readonly buildings: Building[] = [];
   readonly lamps: Place[] = [];
   readonly pads: { x: number; y: number; z: number; heading: number; slope: number; s: number }[] = [];
   readonly capsuleSpots: { x: number; y: number; z: number; s: number }[] = [];
   private near: Int16Array;
+  private crossings: Crossing[] = [];
   private obstacleGrid = new Map<number, Obstacle[]>();
+  private breakableGrid = new Map<number, number[]>();
   private spot: OnRibbon = { f: 0, v: 0, half: 0 };
   private spot2: OnRibbon = { f: 0, v: 0, half: 0 };
 
   constructor(readonly layout: Layout) {
     const { nodes: road, styles, gaps: jumps, bounds } = layout;
     this.main = new Ribbon(road, styles, jumps, true);
+    this.lakes = (layout.lakes ?? []).map((l) => ({ ...l, x: l.x * SIZE, z: l.z * SIZE }));
+    this.streams = (layout.streams ?? []).map(({ points, width }) => ({ width, points: points.map(([x, z]) => [x * SIZE, z * SIZE]) }));
     this.length = this.main.length;
     this.bounds = bounds;
     this.cols = Math.round((bounds.maxX - bounds.minX) / bounds.cell) + 1;
@@ -124,31 +173,68 @@ export class Track {
       ribbon.joinTo(this.main);
       return { name, ribbon, fromS: ends[0], toS: ends[1] };
     });
+    this.findCrossings();
+    this.main.raiseEdges((i, side) => {
+      const v = (side ? 1 : -1) * (this.main.half[i] + 1);
+      const x = this.main.x[i] - this.main.dz[i] * v;
+      const z = this.main.z[i] + this.main.dx[i] * v;
+      return this.shortcuts.some((_, k) => {
+        const at = this.onShortcut(k, x, z, this.spot2);
+        return !!at && Math.abs(at.v) < at.half + 4;
+      });
+    });
     this.ribbons = [this.main, ...this.shortcuts.map((c) => c.ribbon)];
     this.shapeLand();
     layout.dress(this);
     this.placePickups();
-    for (const o of this.obstacles) {
-      for (let cx = Math.floor((o.x - o.radius - 2) / 16); cx <= Math.floor((o.x + o.radius + 2) / 16); cx++) {
-        for (let cz = Math.floor((o.z - o.radius - 2) / 16); cz <= Math.floor((o.z + o.radius + 2) / 16); cz++) {
+    const file = <T>(grid: Map<number, T[]>, x: number, z: number, reach: number, item: T) => {
+      for (let cx = Math.floor((x - reach) / 16); cx <= Math.floor((x + reach) / 16); cx++) {
+        for (let cz = Math.floor((z - reach) / 16); cz <= Math.floor((z + reach) / 16); cz++) {
           const key = cx * 4096 + cz;
-          this.obstacleGrid.set(key, [...(this.obstacleGrid.get(key) ?? []), o]);
+          grid.set(key, [...(grid.get(key) ?? []), item]);
         }
       }
-    }
+    };
+    for (const o of this.obstacles) file(this.obstacleGrid, o.x, o.z, o.radius + 2, o);
+    this.breakables.forEach(({ place, radius }, k) => file(this.breakableGrid, place.x, place.z, radius + 2, k));
+    for (const mover of this.movers) this.breakables.push({ kind: mover.kind, place: { x: 0, y: 0, z: 0, scale: 1, turn: 0 }, radius: mover.radius, tall: mover.height, mover });
   }
 
   // ---- Queries -----------------------------------------------------------
 
-  /** The main road's sample nearest a point, to within a grid cell. */
-  nearestTo(x: number, z: number) {
-    const c = clamp(Math.round((x - this.bounds.minX) / this.bounds.cell), 0, this.cols - 1);
-    const r = clamp(Math.round((z - this.bounds.minZ) / this.bounds.cell), 0, this.rows - 1);
-    return this.near[r * this.cols + c];
+  private findCrossings() {
+    const m = this.main;
+    const APART = 60;
+    for (let i = 0; i < m.count; i++) {
+      for (let j = i + APART; j < Math.min(m.count, i + m.count - APART); j++) {
+        if (Math.hypot(m.x[i] - m.x[j], m.z[i] - m.z[j]) > m.step * 0.75) continue;
+        if (this.crossings.some((c) => Math.hypot(c.x - m.x[i], c.z - m.z[i]) < CROSSING)) continue;
+        const [lower, upper] = m.y[i] < m.y[j] ? [i, j] : [j, i];
+        this.crossings.push({ x: m.x[i], z: m.z[i], lower, upper, mid: m.y[upper] - 2.5 });
+      }
+    }
   }
 
-  onMain(x: number, z: number, out: OnRibbon) {
-    return this.main.project(x, z, this.nearestTo(x, z), out);
+  /** Where the road passes over itself, take the level that `y` is on. */
+  private level(near: number, x: number, z: number, y: number) {
+    for (const c of this.crossings) {
+      if (Math.hypot(x - c.x, z - c.z) > CROSSING) continue;
+      const want = y > c.mid ? c.upper : c.lower;
+      const apart = Math.abs(near - want);
+      if (Math.min(apart, this.main.count - apart) > 30) return want;
+    }
+    return near;
+  }
+
+  /** The main road's sample nearest a point, to within a grid cell. */
+  nearestTo(x: number, z: number, y = 1000) {
+    const c = clamp(Math.round((x - this.bounds.minX) / this.bounds.cell), 0, this.cols - 1);
+    const r = clamp(Math.round((z - this.bounds.minZ) / this.bounds.cell), 0, this.rows - 1);
+    return this.level(this.near[r * this.cols + c], x, z, y);
+  }
+
+  onMain(x: number, z: number, out: OnRibbon, y = 1000) {
+    return this.main.project(x, z, this.nearestTo(x, z, y), out);
   }
 
   /** Project onto a shortcut, or null when nowhere near it. */
@@ -182,7 +268,7 @@ export class Track {
     this.beside = this.land = land;
     this.road = -Infinity;
     this.under = 'deep';
-    this.consider(this.main, this.onMain(x, z, this.spot), y);
+    this.consider(this.main, this.onMain(x, z, this.spot, y), y);
     for (let k = 0; this.road === -Infinity && k < this.shortcuts.length; k++) {
       const at = this.onShortcut(k, x, z, this.spot2);
       if (at) this.consider(this.shortcuts[k].ribbon, at, y);
@@ -202,7 +288,7 @@ export class Track {
     if (beyond <= 0) {
       if (edge < y + 0.6 && edge > this.road) {
         this.road = edge;
-        this.under = ribbon.surface[i];
+        this.under = this.flooded(ribbon, edge) ? this.fluid : ribbon.surface[i];
       }
     } else if (!ribbon.pier[i]) {
       this.beside = Math.max(this.beside, lerp(edge, this.land, smooth(0, 3, beyond)));
@@ -218,6 +304,7 @@ export class Track {
     out.height = here;
     out.normal.set(-dx, 1, -dz).normalize();
     if (here < dimensions.waterLevel - 0.03) out.surface = 'water';
+    else if (this.layout.lava && out.surface === 'deep' && this.inStream(x, z)) out.surface = 'lava';
     return out;
   }
 
@@ -228,13 +315,55 @@ export class Track {
     return Math.abs(da) > 0.6 ? (Math.abs(db) > 0.6 ? 0 : db / e) : Math.abs(db) > 0.6 ? da / e : (da + db) / (2 * e);
   }
 
+  private get fluid(): Surface {
+    return this.layout.lava ? 'lava' : 'flood';
+  }
+
+  /** How far the tide in a shortcut stands above its bed; negative while it is out. */
+  tideOver(shortcut: number): number {
+    const tide = this.layout.tides?.find((t) => t.shortcut === shortcut);
+    return tide ? -0.25 + 1.05 * Math.sin(((this.clock - tide.first) / tide.period) * Math.PI * 2) : -10;
+  }
+
+  /** Lava runs downhill over the whole bed; water stands level. */
+  private flooded(ribbon: Ribbon, bed: number) {
+    if (ribbon === this.main || !this.layout.tides) return false;
+    const over = this.tideOver(this.shortcuts.findIndex((c) => c.ribbon === ribbon));
+    return (this.layout.lava ? over : over + ribbon.y[ribbon.count >> 1] - bed) > 0.12;
+  }
+
+  inStream(x: number, z: number) {
+    return this.streams.some(({ points, width }) => points.some(([bx, bz], i) => {
+      if (i === 0) return false;
+      const [ax, az] = points[i - 1];
+      const k = clamp(((x - ax) * (bx - ax) + (z - az) * (bz - az)) / ((bx - ax) ** 2 + (bz - az) ** 2), 0, 1);
+      return Math.hypot(x - lerp(ax, bx, k), z - lerp(az, bz, k)) < width * 0.9;
+    }));
+  }
+
+  /** The surface of the lake around a point, or -Infinity. */
+  lakeAt(x: number, z: number) {
+    for (const l of this.lakes) if (Math.hypot(x - l.x, z - l.z) < l.radius) return l.level;
+    return -Infinity;
+  }
+
+  /** Metres right of the middle of the road for something that crosses it. */
+  moverAt(mover: Mover, clock = this.clock) {
+    return Math.sin((clock / mover.period) * Math.PI * 2 + mover.phase) * mover.reach;
+  }
+
+  /** How far off the road it hangs: a weight swings up at both ends. */
+  moverLift(mover: Mover, v: number) {
+    return mover.kind === 'weight' ? SWING.top - SWING.chain * Math.sqrt(1 - (v / SWING.chain) ** 2) : 0;
+  }
+
   /** Quick version for the camera, props and effects. */
   heightAt(x: number, z: number, y = 1000) {
     return this.surfaceHeight(x, y, z);
   }
 
   locate(x: number, y: number, z: number): RoadSpot {
-    const at = this.onMain(x, z, this.spot);
+    const at = this.onMain(x, z, this.spot, y);
     const m = this.main;
     let beyond = Math.abs(at.v) - at.half;
     let s = at.f * m.step;
@@ -291,12 +420,34 @@ export class Track {
       } else if (dist < reach && dist > 1e-4 && bottom < o.top) hit(dx / dist, dz / dist, reach - dist);
     }
     const m = this.main;
-    const at = this.onMain(x, z, this.spot);
+    const at = this.onMain(x, z, this.spot, bottom);
     const i = m.wrap(Math.round(at.f));
+    const rise = m.rise[at.v > 0 ? 1 : 0][i];
+    if (rise > 0.8 && bottom < m.y[i] + rise && bottom > m.y[i] - 3) {
+      // Solid from both sides: back onto the road, or away from the back of it.
+      const side = Math.sign(at.v);
+      const past = Math.abs(at.v) - at.half - 0.35;
+      if (past > -radius && past < 0.9) hit(m.dz[i] * side, -m.dx[i] * side, past + radius);
+      else if (past >= 0.9 && past < 1.8 + radius) hit(-m.dz[i] * side, m.dx[i] * side, 1.8 + radius - past);
+    }
     const over = Math.abs(at.v) - (at.half - radius);
     if (m.walls[i] && over > 0 && over < radius + 5 && bottom > m.y[i] - 3) {
       const side = Math.sign(at.v);
       hit(m.dz[i] * side, -m.dx[i] * side, over);
+    }
+  }
+
+  /** Every breakable thing within a couple of metres, down or not, and where it is now. */
+  breakablesNear(x: number, z: number, found: (k: number, x: number, y: number, z: number) => void) {
+    for (const k of this.breakableGrid.get(Math.floor(x / 16) * 4096 + Math.floor(z / 16)) ?? []) {
+      const { place } = this.breakables[k];
+      found(k, place.x, place.y, place.z);
+    }
+    for (let k = this.breakables.length - this.movers.length; k < this.breakables.length; k++) {
+      const mover = this.breakables[k].mover!;
+      const v = this.moverAt(mover);
+      const p = this.poseAt(mover.s, v);
+      found(k, p.x, p.y + this.moverLift(mover, v), p.z);
     }
   }
 
@@ -334,15 +485,15 @@ export class Track {
     const m = this.main;
     const loop: [number, number][] = [];
     for (let i = 0; i < m.count; i += 6) loop.push([m.x[i], m.z[i]]);
-    /** Where the loop crosses a row of the grid, left to right. Between an odd and an even crossing is inside. */
+    /** Where the loop crosses a row of the grid, left to right, and which way. Inside wherever they do not cancel out. */
     const crossings = (z: number) => {
-      const xs: number[] = [];
+      const xs: [x: number, way: number][] = [];
       for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
         const [xi, zi] = loop[i];
         const [xj, zj] = loop[j];
-        if (zi > z !== zj > z) xs.push(((xj - xi) * (z - zi)) / (zj - zi) + xi);
+        if (zi > z !== zj > z) xs.push([((xj - xi) * (z - zi)) / (zj - zi) + xi, zi > z ? 1 : -1]);
       }
-      return xs.sort((a, b) => a - b);
+      return xs.sort((a, b) => a[0] - b[0]);
     };
     // Natural land follows the average height of the roads around it. It changes slowly, so work it out coarsely and blend.
     const COARSE = 3;
@@ -372,18 +523,22 @@ export class Track {
     for (let r = 0; r < this.rows; r++) {
       const edges = crossings(minZ + r * cell);
       let passed = 0;
+      let winding = 0;
       for (let c = 0; c < this.cols; c++) {
         const x = minX + c * cell;
         const z = minZ + r * cell;
         const k = r * this.cols + c;
-        const near = m.nearest(x, z);
-        this.near[k] = near;
+        this.near[k] = m.nearest(x, z);
+        const near = this.level(this.near[k], x, z, -1000);
         m.project(x, z, near, at);
         const beyond = Math.abs(at.v) - at.half;
 
-        while (passed < edges.length && edges[passed] <= x) passed++;
-        let h = this.layout.land(x, z, natural(c, r), beyond, passed % 2 === 1);
-        h = this.shapeToRoad(h, m, at, 26);
+        while (passed < edges.length && edges[passed][0] <= x) winding += edges[passed++][1];
+        let h = this.layout.land(x, z, natural(c, r), beyond, winding !== 0);
+        // Higher ground behind a wall or cliff, right up to its back.
+        const rise = m.sample(m.rise[at.v > 0 ? 1 : 0], at.f);
+        h += rise * 0.9 * (1 - smooth(14, 40, beyond));
+        h = this.shapeToRoad(h, m, at, lerp(26, 10, Math.min(1, rise / 2.5)));
         for (const { ribbon } of this.shortcuts) {
           if (beyond < 2) break;
           ribbon.project(x, z, ribbon.nearest(x, z), at);
@@ -407,16 +562,38 @@ export class Track {
 
   /** Nothing within `room` metres of a road's edge. */
   clearOfRoads(x: number, z: number, room: number) {
-    const at = this.onMain(x, z, this.spot);
-    if (Math.abs(at.v) - at.half < room) return false;
+    for (const y of this.crossings.length ? [-1000, 1000] : [1000]) {
+      const at = this.onMain(x, z, this.spot, y);
+      if (Math.abs(at.v) - at.half < room) return false;
+    }
     return this.shortcuts.every((_, k) => {
       const c = this.onShortcut(k, x, z, this.spot2);
-      return !c || Math.abs(c.v) - c.half > room * 0.6;
+      return !c || Math.abs(c.v) - c.half > Math.max(room * 0.6, Math.min(room, 2.2));
     });
   }
 
+  /** Metres to the nearest road's edge, on any level. */
+  beyondRoads(x: number, z: number) {
+    const low = this.locate(x, -1000, z).beyond;
+    return this.crossings.length ? Math.min(low, this.locate(x, 1000, z).beyond) : low;
+  }
+
   clearOfThings(x: number, z: number, room: number) {
-    return this.obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + room);
+    return this.obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + room)
+      && this.breakables.every(({ place, radius }) => Math.hypot(place.x - x, place.z - z) > radius + room);
+  }
+
+  /** Something a car knocks over instead of hitting. */
+  breakable(kind: string, place: Place, radius: number, tall: number) {
+    this.breakables.push({ kind, place, radius, tall });
+  }
+
+  /** Stand something somewhere. `solid` is its radius, for things a car can hit. Whether it gives way depends on its kind. */
+  stand(kind: string, x: number, z: number, { y = this.heightAt(x, z), scale = 1, turn = 0, solid = 0, tall = 2 } = {}) {
+    const place = { x, y, z, scale, turn };
+    (this.stands[kind] ??= []).push(place);
+    if (kind in BREAKS) this.breakable(kind, place, (solid || 0.3) * scale, tall * scale);
+    else if (solid) this.obstacles.push({ x, z, radius: solid * scale, top: y + tall * scale });
   }
 
   /** Metres along the lap nearest a point of the layout as drawn. */

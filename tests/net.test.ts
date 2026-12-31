@@ -6,7 +6,10 @@ import { applyMeta, cleanPlayer, decode, encodeInputs, encodeSnap, packInput, pa
 import { AiDriver } from '../src/race/ai';
 import { computersFor } from '../src/race/race';
 import { cleanRules, defaultRules } from '../src/race/rules';
+import { coralRun } from '../src/track/coralRun';
 import { trackFor } from '../src/track/maps';
+import { Track } from '../src/track/track';
+import { noInput } from '../src/input/types';
 import { DT } from './driver';
 
 const track = trackFor('coral');
@@ -53,9 +56,13 @@ class Wire {
   }
 }
 
+/** Drives for a player. In a knockout it jumps on people too. */
+const brain = ({ race, me }: HostGame | GuestGame, seed: number) =>
+  race.knockout ? new AiDriver(track, race.racers[me], seeded(seed), 'hard', race.racers, () => false, true) : new AiDriver(track, race.racers[me], seeded(seed));
+
 function party(guests: Player[], wires: Wire[], rules = defaultRules()) {
   const host = new HostGame(track, [A, ...guests], {}, rules);
-  const hostAi = new AiDriver(track, host.race.racers[host.me], seeded(1));
+  const hostAi = brain(host, 1);
   const seats = guests.map((player, i) => ({ player, wire: wires[i], game: null as GuestGame | null, ai: null as AiDriver | null }));
   const connect = (i: number) => {
     wires[i].racer = host.race.racers.findIndex((r) => r.player === guests[i].id);
@@ -68,7 +75,7 @@ function party(guests: Player[], wires: Wire[], rules = defaultRules()) {
         if (to === 'host') host.receive(seat.player.id, m);
         else if (m.t === 'start') {
           seat.game = new GuestGame(track, m, seat.wire.link('host'));
-          seat.ai = new AiDriver(track, seat.game.race.racers[seat.game.me], seeded(2 + i));
+          seat.ai = brain(seat.game, 2 + i);
         } else seat.game?.receive(m);
       });
     }
@@ -109,8 +116,12 @@ describe('online play', () => {
       if (last.length && last[3] === vehicle.resets && Math.hypot(p.x - last[0], p.z - last[2]) > 1.6) jumps++;
       last = [p.x, p.y, p.z, vehicle.resets];
     }
-    for (let i = 0; i < 40; i++) r.step();
     const g = r.guest();
+    // The guest hears of the finish a moment after the host.
+    for (let i = 0; i < 40; i++) {
+      r.step();
+      for (const e of g.takeEvents()) guestEvents.add(e.type);
+    }
     offsets.sort((a, b) => a - b);
     const seconds = r.wire.now;
     console.log(`online: median correction ${offsets[offsets.length >> 1].toFixed(3)} m, 95th ${offsets[Math.floor(offsets.length * 0.95)].toFixed(2)} m, visible jumps ${jumps}, corrections/s ${(g.corrections / seconds).toFixed(1)}, ${(r.wire.bytes / seconds / 1024).toFixed(0)} KB/s`);
@@ -122,6 +133,84 @@ describe('online play', () => {
     expect(Math.abs(goHost - goGuest)).toBeLessThan(0.25);
     expect([...guestEvents]).toEqual(expect.arrayContaining(['count', 'go', 'lap', 'finish', 'pickup', 'use']));
   }, 90000);
+
+  it('breaks things for a guest at once, tells everyone, and the host agrees', () => {
+    const wire = new Wire(0.09, 0.02);
+    const [ours, theirs] = [new Track(coralRun), new Track(coralRun)];
+    const host = new HostGame(ours, [A, B], {}, defaultRules());
+    let guest: GuestGame | null = null;
+    wire.racer = host.race.racers.findIndex((r) => r.player === B.id);
+    host.connect(B.id, wire.link('guest'));
+    const step = () => {
+      wire.tick((to, m) => {
+        if (to === 'host') host.receive(B.id, m);
+        else if (m.t === 'start') guest = new GuestGame(theirs, m, wire.link('host'));
+        else guest?.receive(m);
+      });
+      host.step(DT, noInput());
+      guest?.step(DT, { ...noInput(), throttle: 1 });
+    };
+    for (let i = 0; i < 60 * 6; i++) step();
+    const g = guest! as GuestGame;
+    // A barrel in the open, put in the way of the guest's car on both sides.
+    const k = ours.breakables.findIndex((b) => b.kind === 'barrel');
+    const real = host.race.racers[wire.racer].vehicle;
+    real.reset(ours.poseAt(real.s, 0));
+    const from = real.current.position;
+    const at = { x: from.x + real.forward.x * 25, y: from.y - 0.6, z: from.z + real.forward.z * 25 };
+    let armed = false; // not until the computer's cars have gone
+    for (const t of [ours, theirs]) {
+      Object.assign(t.breakables[k].place, { x: at.x, y: at.y, z: at.z });
+      t.breakablesNear = (_x, _z, found) => armed && found(k, at.x, at.y, at.z);
+    }
+    g.takeEvents();
+    host.takeEvents();
+    let shownAt = 0;
+    let toldAt = 0;
+    let shown = 0;
+    for (let i = 0; i < 60 * 6; i++) {
+      armed ||= i > 50;
+      step();
+      for (const e of g.takeEvents()) if (e.type === 'smash' && e.racer === g.me) [shown, shownAt] = [shown + 1, shownAt || i];
+      for (const e of host.takeEvents()) if (e.type === 'smash' && e.racer === wire.racer) toldAt ||= i;
+    }
+    expect(toldAt).toBeGreaterThan(0);
+    expect(shown).toBe(1);
+    expect(shownAt).toBeLessThan(toldAt); // not a round trip later
+    expect(host.race.breakage.since(k)).toBeCloseTo(g.race.breakage.since(k), 0);
+    const mine = g.race.racers[g.me].vehicle;
+    expect(mine.drawOffset.length()).toBeLessThan(0.5);
+  });
+
+  it('plays a knockout: a guest can flatten someone, and everyone sees the same cars go out', () => {
+    let byGuest = 0;
+    for (let seed = 1; seed <= 6 && byGuest === 0; seed++) {
+      const wire = new Wire(0.07, 0.02, 0.02, seed);
+      const p = party([B], [wire], { mode: 'knockout', level: 'medium', map: 'coral' });
+      const told = { host: [] as string[], guest: [] as string[] };
+      const note = (who: 'host' | 'guest', events: { type: string; racer: number; by?: number }[]) => told[who].push(...events.filter((e) => e.type === 'knock' || e.type === 'drop').map((e) => `${e.type} ${e.racer} ${e.by}`));
+      const left = () => p.host.race.racers.filter((r) => !r.out).length;
+      let extra = 60;
+      for (let i = 0; i < 60 * 260 && extra > 0; i++) {
+        p.step();
+        note('host', p.host.takeEvents());
+        const { game } = p.seats[0];
+        if (game) note('guest', game.takeEvents());
+        if (left() === 1) extra--;
+      }
+      const { race, me } = p.seats[0].game!;
+      expect(left()).toBe(1);
+      expect(told.guest).toEqual(told.host);
+      expect(told.host).toHaveLength(7);
+      race.racers.forEach((r, i) => {
+        const { out, by, knocks, place } = p.host.race.racers[i];
+        expect(r).toMatchObject({ by, knocks, place });
+        expect(r.out).toBeCloseTo(out, 1);
+      });
+      byGuest += race.racers[me].knocks;
+    }
+    expect(byGuest).toBeGreaterThan(0);
+  }, 60000);
 
   it('runs a full room of eight, with everyone seen where they are now', () => {
     const guests = Array.from({ length: 7 }, (_, i): Player => ({ id: `guest${i}`, name: `G${i}`, buggy: i % 4, driver: i % 4 }));

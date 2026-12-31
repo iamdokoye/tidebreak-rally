@@ -10,15 +10,21 @@ export interface Quality {
   far: number;
   near: number;
   particles: number;
-  /** Fine relief on sand, tarmac and walls. */
+  /** Normal, roughness and occlusion maps on ground, roads and walls. */
   detail: boolean;
+  /** Resolution of reflections as a share of the screen's, 0 for none. */
+  mirror: number;
+  /** Steps through the air when looking for shafts of light, 0 for none. Needs shadows and bloom. */
+  shafts: number;
+  /** Tufts of grass around the camera; there are about a third as many stones. */
+  cover: number;
 }
 
 export const LEVELS: Record<string, Quality> = {
-  low: { name: 'Low', pixelRatio: 1, shadows: 0, bloom: false, samples: 0, far: 170, near: 18, particles: 0.35, detail: false },
-  medium: { name: 'Medium', pixelRatio: 1.25, shadows: 1024, bloom: false, samples: 0, far: 260, near: 32, particles: 0.6, detail: false },
-  high: { name: 'High', pixelRatio: 1.5, shadows: 2048, bloom: true, samples: 0, far: 420, near: 60, particles: 1, detail: true },
-  ultra: { name: 'Ultra', pixelRatio: 2, shadows: 2048, bloom: true, samples: 4, far: 600, near: 90, particles: 1, detail: true },
+  low: { name: 'Low', pixelRatio: 1, shadows: 0, bloom: false, samples: 0, far: 170, near: 18, particles: 0.35, detail: false, mirror: 0, shafts: 0, cover: 0 },
+  medium: { name: 'Medium', pixelRatio: 1.25, shadows: 1024, bloom: false, samples: 0, far: 260, near: 32, particles: 0.6, detail: true, mirror: 0, shafts: 0, cover: 1800 },
+  high: { name: 'High', pixelRatio: 1.5, shadows: 2048, bloom: true, samples: 0, far: 420, near: 60, particles: 1, detail: true, mirror: 0.4, shafts: 10, cover: 5000 },
+  ultra: { name: 'Ultra', pixelRatio: 2, shadows: 2048, bloom: true, samples: 4, far: 600, near: 90, particles: 1, detail: true, mirror: 0.5, shafts: 14, cover: 9000 },
 };
 const ORDER = ['low', 'medium', 'high'];
 /** Resolution steps, as a share of the level's own. */

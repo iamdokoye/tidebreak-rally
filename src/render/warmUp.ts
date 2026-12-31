@@ -18,6 +18,7 @@ export const nextFrame = () =>
  */
 export async function warmUp(stage: Stage, scenery: Scenery, view: RaceView, track: Track, spots: number, progress: (share: number) => void) {
   const { camera } = view.chase;
+  stage.mirror.strength = 1;
   progress(0.05);
   await nextFrame();
   await stage.compile(camera);
@@ -73,6 +74,8 @@ function lookFrom(track: Track, view: RaceView, s: number) {
  */
 export async function timeFrames(stage: Stage, scenery: Scenery, view: RaceView, track: Track) {
   const { camera } = view.chase;
+  // With reflections, or a level could be picked that only keeps up away from water.
+  stage.mirror.strength = 1;
   const views = [track.length - 60, 380, 980];
   let total = 0;
   for (const s of views) {
@@ -80,12 +83,14 @@ export async function timeFrames(stage: Stage, scenery: Scenery, view: RaceView,
     scenery.update(0, 1, camera, [], []);
     stage.focusShadows(camera.position);
     let best = Infinity;
-    // The first is thrown away: it may still be building something.
-    for (let i = 0; i < 6; i++) {
+    // The first is thrown away: it may still be building something. A chip that was idle also takes a while to reach full speed.
+    const until = performance.now() + 250;
+    for (let i = 0; i < 4 || (i < 12 && performance.now() < until); i++) {
       const start = performance.now();
-      stage.render(camera, i);
+      // Three at a time: the processor prepares one frame while the graphics chip draws the last, as in a race.
+      for (let k = 0; k < 3; k++) stage.render(camera, i);
       stage.finish();
-      if (i > 0) best = Math.min(best, performance.now() - start);
+      if (i > 0) best = Math.min(best, (performance.now() - start) / 3);
     }
     total += best;
     await nextFrame();

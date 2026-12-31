@@ -1,7 +1,7 @@
 import { CatmullRomCurve3, Vector3 } from 'three';
 import { clamp, lerp } from '../core/math';
 
-export type Surface = 'packed' | 'deep' | 'wet' | 'metal' | 'water' | 'asphalt';
+export type Surface = 'packed' | 'deep' | 'wet' | 'metal' | 'water' | 'asphalt' | 'flood' | 'lava' | 'ice';
 
 /** One control point of a road. */
 export interface Node {
@@ -23,7 +23,14 @@ export interface SectionStyle {
   floor?: number;
   /** Rock or concrete overhead: `arches` with gaps to the sky, or `sealed` and dark. */
   roof?: 'arches' | 'sealed';
+  /** What stands right beside the road, left then right. Solid, with the land raised behind it. */
+  edge?: [left: Edge, right: Edge];
+  /** Laid stones instead of the bare surface. Looks only. */
+  cobbled?: boolean;
 }
+
+export type Edge = '' | 'stone' | 'cliff';
+const EDGES: Edge[] = ['', 'stone', 'cliff'];
 
 export interface Gap {
   /** A point near the lip. */
@@ -68,6 +75,10 @@ export class Ribbon {
   readonly pier: Uint8Array;
   /** 0 open sky, 1 arches, 2 sealed. */
   readonly roof: Uint8Array;
+  readonly cobbled: Uint8Array;
+  /** Left and right: 1 a stone wall, 2 a cliff, and how high each stands. */
+  readonly edge: [Uint8Array, Uint8Array];
+  readonly rise: [Float32Array, Float32Array];
   private under: Float32Array;
   readonly section: string[] = [];
   readonly surface: Surface[] = [];
@@ -89,6 +100,9 @@ export class Ribbon {
     this.pier = new Uint8Array(n);
     this.roof = new Uint8Array(n);
     this.under = make();
+    this.cobbled = new Uint8Array(n);
+    this.edge = [new Uint8Array(n), new Uint8Array(n)];
+    this.rise = [make(), make()];
 
     for (let i = 0; i < n; i++) {
       const u = i / spans;
@@ -110,6 +124,8 @@ export class Ribbon {
       this.pier[i] = style.pier ? 1 : 0;
       this.roof[i] = style.roof === 'sealed' ? 2 : style.roof ? 1 : 0;
       this.under[i] = style.floor ?? -4;
+      this.cobbled[i] = style.cobbled ? 1 : 0;
+      for (const side of [0, 1]) this.edge[side][i] = EDGES.indexOf(style.edge?.[side] ?? '');
     }
     // Straight lines between control heights, rounded off into smooth crests and dips.
     for (let k = 0; k < 5; k++) this.blur(this.y, 5);
@@ -148,6 +164,21 @@ export class Ribbon {
     }
     this.blur(this.floor, 3);
     for (let i = 0; i < n; i++) this.floor[i] = Math.min(this.floor[i], this.y[i]);
+  }
+
+  /** Work out how high the edges stand, leaving them open wherever `open` says so and tapering towards each opening. */
+  raiseEdges(open: (i: number, side: number) => boolean) {
+    for (const side of [0, 1]) {
+      const edge = this.edge[side];
+      for (let i = 0; i < this.count; i++) if (edge[i] && (this.gap[i] || open(i, side))) edge[i] = 0;
+      for (let i = 0; i < this.count; i++) {
+        if (!edge[i]) continue;
+        let room = 1;
+        while (room < 9 && edge[this.wrap(i + room)] && edge[this.wrap(i - room)]) room++;
+        const lumps = Math.sin(i * 0.13 + side * 2) * 1.3 + Math.sin(i * 0.31 + side) * 0.7;
+        this.rise[side][i] = edge[i] === 1 ? 2.6 : (6.8 + lumps) * (0.3 + 0.7 * Math.sin(((room / 9) * Math.PI) / 2));
+      }
+    }
   }
 
   /** Lay both ends flat on another road, and ease into this road's own height from its edge. */

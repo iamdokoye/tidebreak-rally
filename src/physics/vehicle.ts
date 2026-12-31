@@ -32,11 +32,11 @@ export interface Stats {
   handling: number;
   /** How hard it is to shove. */
   weight: number;
-  /** Side grip when not drifting. */
+  /** Side grip when not drifting: how soon the tyres stop a slip, how hard they corner before they give, and the speed kept in a bend. */
   grip: number;
   /** How fast drifting fills the tank. */
   charge: number;
-  /** Widest drift angle. */
+  /** How good it is in a drift: a wider angle, a tighter line, and more speed kept on the way out. */
   slide: number;
   /** How long a full tank lasts. */
   tank: number;
@@ -83,8 +83,11 @@ const surfaceEffect = (surface: Surface): [speed: number, grip: number] => {
     case 'deep': return [s.deepSpeed, s.deepGrip];
     case 'wet': return [s.wetSpeed, s.wetGrip];
     case 'water': return [s.waterSpeed, s.waterGrip];
+    case 'flood': return [s.floodSpeed, s.waterGrip];
+    case 'lava': return [s.lavaSpeed, s.waterGrip];
     case 'asphalt': return [s.asphaltSpeed, s.asphaltGrip];
     case 'metal': return [s.metalSpeed, s.metalGrip];
+    case 'ice': return [s.iceSpeed, s.iceGrip];
     default: return [1, 1];
   }
 };
@@ -92,8 +95,9 @@ const surfaceEffect = (surface: Surface): [speed: number, grip: number] => {
 /**
  * Arcade buggy. The body is a real rigid body held up by four sprung wheel rays,
  * so it pitches, rolls and lands believably. Grip and steering are not simulated
- * tyres: sideways speed is bled off at a chosen rate and turn rate is steered
- * towards a chosen value, which keeps every handling change a single number.
+ * tyres while they roll: turn rate is steered towards a chosen value. In a slide
+ * the tyres push with a limited force and the body swings with its own inertia,
+ * so speed, weight and braking all change the line.
  *
  * Body space: -Z forward, +X right, +Y up. Origin at the centre of mass.
  */
@@ -112,9 +116,6 @@ export class Vehicle {
   drifting = false;
   /** 0 full grip, 1 fully sliding. */
   driftAmount = 0;
-  driftDirection = 0;
-  /** The slide has built up, so straightening out now ends it. */
-  private driftSet = false;
   forwardSpeed = 0;
   sideSpeed = 0;
   /** What engine, boost and brakes are doing to the speed now (m/s2). It builds up and dies away, never jumps. */
@@ -140,6 +141,8 @@ export class Vehicle {
   hops = 0;
   boosts = 0;
   bumps = 0;
+  /** Knocks over whatever it is touching. Set by the race. */
+  smash: ((vehicle: Vehicle) => void) | null = null;
 
   /** Seconds spent flipped or off the track; the buggy is put back at `config.reset.delay`. */
   lostTime = 0;
@@ -149,7 +152,7 @@ export class Vehicle {
 
   // Scratch vectors, so a step allocates nothing.
   private up = new Vector3();
-  private forward = new Vector3();
+  readonly forward = new Vector3();
   private right = new Vector3();
   private normal = new Vector3();
   private arm = new Vector3();
@@ -163,7 +166,7 @@ export class Vehicle {
   private speedFactor = 1;
   private gripFactor = 1;
 
-  constructor(private track: Track, public stats: Stats = STANDARD) {
+  constructor(readonly track: Track, public stats: Stats = STANDARD) {
     const { wheelX, wheelZ } = dimensions;
     this.wheels = [[-wheelX, -wheelZ], [wheelX, -wheelZ], [-wheelX, wheelZ], [wheelX, wheelZ]].map(([x, z]) => ({
       mount: new Vector3(x, dimensions.mountY, z),
@@ -179,6 +182,11 @@ export class Vehicle {
   /** Angle between where the nose points and where the buggy travels. */
   get slipAngle() {
     return Math.hypot(this.forwardSpeed, this.sideSpeed) < 2 ? 0 : Math.atan2(this.sideSpeed, this.forwardSpeed);
+  }
+
+  /** How hard the tyres are working to turn it, 0 to 1. */
+  get cornering() {
+    return this.groundedWheels > 1 ? clamp(Math.abs(this.angular.y * this.forwardSpeed) / 52, 0, 1) : 0;
   }
 
   get speed() {
@@ -204,9 +212,9 @@ export class Vehicle {
     this.current.wheelAngle = 0;
     this.velocity.set(0, 0, 0);
     this.angular.set(0, 0, 0);
-    this.steer = this.driftAmount = this.driftDirection = 0;
+    this.steer = this.driftAmount = 0;
     this.forwardSpeed = this.sideSpeed = this.airTime = this.lostTime = 0;
-    this.drifting = this.driftSet = this.hopped = false;
+    this.drifting = this.hopped = false;
     this.stun = STUN.none;
     this.stunLeft = this.pull = 0;
     this.boost.cut();
@@ -231,7 +239,7 @@ export class Vehicle {
     this.stunLeft = seconds;
     this.immuneLeft = seconds + config.race.immuneTime;
     this.boost.cut();
-    this.endDrift();
+    this.drifting = false;
     return true;
   }
 
@@ -250,7 +258,9 @@ export class Vehicle {
     this.hitRest = Math.max(0, this.hitRest - dt);
 
     this.throttle = input.throttle;
-    const rate = input.steer === 0 ? config.steering.inputReturn : config.steering.inputRise;
+    // In a slide the wheel swings over smoothly and unwinds slowly, so letting go carries the slide on and a tap only trims it.
+    const easing = input.steer * this.steer >= 0 && Math.abs(input.steer) < Math.abs(this.steer);
+    const rate = lerp(input.steer === 0 ? config.steering.inputReturn : config.steering.inputRise, easing ? config.drift.wheelReturn : config.drift.wheelRate, this.driftAmount);
     this.steer = approach(this.steer, input.steer, rate * dt);
 
     this.updateBasis();
@@ -270,6 +280,7 @@ export class Vehicle {
     this.integrate(dt);
     this.collideBody();
     this.collideSolids();
+    this.smash?.(this);
     this.animateWheels(dt);
     this.recover(dt);
   }
@@ -308,6 +319,13 @@ export class Vehicle {
         this.boost.pad();
       }
     }
+  }
+
+  /** Thrown back up off another car's roof. It locks on to nobody: the next one takes another hop. */
+  bounce(up: number) {
+    this.velocity.y = up;
+    this.hopped = false;
+    this.hops++;
   }
 
   private hop() {
@@ -367,6 +385,7 @@ export class Vehicle {
       this.speedFactor += lerp(speed, Math.max(speed, 1), this.stats.rough);
       this.gripFactor += lerp(grip, Math.max(grip, 1), this.stats.wet);
       this.surface = this.hit.surface;
+      if (this.surface === 'lava') this.boost.add((-config.boost.lavaDrain * dt) / 4);
       wheel.normal.copy(this.hit.normal);
       wheel.contact.copy(mount).addScaledVector(this.up, -distance);
       this.normal.add(wheel.normal);
@@ -385,6 +404,16 @@ export class Vehicle {
       this.speedFactor /= this.groundedWheels;
       this.gripFactor /= this.groundedWheels;
     }
+  }
+
+  /** The widest angle this car slides at, wheel hard over. */
+  get slideAngle() {
+    return config.drift.angle * Math.sqrt(this.stats.slide);
+  }
+
+  /** The most this car's tyres push sideways in a drift with the wheel centred; turning it adds `drift.line`. */
+  get slideHold() {
+    return config.drift.hold * Math.sqrt(this.stats.slide);
   }
 
   private drive(input: DriveInput, dt: number) {
@@ -422,12 +451,16 @@ export class Vehicle {
     vf = stops ? 0 : rolled;
     if (stops) this.pull = 0;
 
-    // Grip: bleed off sideways speed, and hand some of it back as forward speed.
+    // Tyres. Rolling, they stop sideways speed at once, up to a limit. Sliding, their push levels off, so a
+    // faster or longer slide needs more road: that is the weight of the car.
     const before = Math.hypot(vf, vs);
     const hold = this.tumbling ? config.hits.slide : 1;
-    vs *= Math.exp(-lerp(grip.lateral * stats.grip * this.gripFactor, drift.lateral, this.driftAmount) * hold * traction * dt);
+    const bite = lerp(1, this.gripFactor, 0.6);
+    const rolling = Math.min(grip.lateral * stats.grip * this.gripFactor * Math.abs(vs), grip.limit * stats.grip ** 0.7 * bite);
+    const sliding = this.slideHold * (1 - drift.line * this.steer * Math.sign(vs)) * bite * Math.tanh(Math.atan2(Math.abs(vs), Math.abs(vf)) / drift.peak);
+    vs -= Math.sign(vs) * Math.min(Math.abs(vs), lerp(rolling, sliding, this.driftAmount) * hold * traction * dt);
     const lost = before - Math.hypot(vf, vs);
-    vf += Math.sign(vf) * lost * lerp(grip.speedKeep, drift.speedKeep, this.driftAmount);
+    vf += Math.sign(vf) * Math.max(0, lost) * lerp(Math.max(0, 1 - (1 - grip.speedKeep) / stats.grip ** 0.7), 1 - (1 - drift.speedKeep) / stats.slide ** 2, this.driftAmount);
 
     this.velocity.addScaledVector(forward, vf - startForward).addScaledVector(right, vs - startSide);
     this.forwardSpeed = vf;
@@ -435,17 +468,14 @@ export class Vehicle {
 
     // Steering: positive steer is right, which is negative rotation about up.
     const speed01 = clamp(Math.abs(vf) / engine.maxSpeed, 0, 1);
-    const normalYaw =
-      this.steer * stats.handling * lerp(steering.yawLow, steering.yawHigh, speed01) * clamp(vf / steering.fullSteerSpeed, -1, 1);
-    // In a drift the wheel sets the angle: steer in to swing wider, out to bring it back in line.
-    const into = this.steer * this.driftDirection;
-    let driftYaw = this.driftDirection * (drift.yawBase + into * (into > 0 ? drift.yawIn : drift.yawOut));
-    const angle = Math.atan2(-vs * this.driftDirection, Math.max(vf, 0.1));
-    if (driftYaw * this.driftDirection > 0) driftYaw *= clamp(1 - (angle - drift.maxAngle * stats.slide) / 0.25, 0, 1); // ease off before it spins
-    const targetYaw = -lerp(normalYaw, driftYaw, this.driftAmount);
     const yaw = this.angular.dot(this.up);
-    const sharpness = lerp(steering.sharpLow, steering.sharpHigh, speed01 * (1 - this.driftAmount)) * stats.handling;
-    this.angular.addScaledVector(this.up, (targetYaw - yaw) * damp(sharpness * traction, dt));
+    const targetYaw = -this.steer * stats.handling * lerp(steering.yawLow, steering.yawHigh, speed01) * clamp(vf / steering.fullSteerSpeed, -1, 1);
+    const sharpness = lerp(steering.sharpLow, steering.sharpHigh, speed01) * stats.handling / stats.weight ** 0.15;
+    const rollingTurn = (targetYaw - yaw) * damp(sharpness * traction, dt);
+    const slidingTurn = this.driftAmount > 0 ? this.swing(vf, vs, (vf * (vs - startSide) - vs * (vf - startForward)) / dt, yaw, traction) * dt : 0;
+    this.angular.addScaledVector(this.up, lerp(rollingTurn, slidingTurn, this.driftAmount));
+    // Turn about the front axle: the nose holds the line and the tail steps out.
+    this.velocity.addScaledVector(right, slidingTurn * this.driftAmount * dimensions.wheelZ * drift.pivot);
 
     // Tyre forces act at ground level, below the centre of mass, so the body leans.
     const lean = suspension.bodyLean * dimensions.wheelRadius * 2;
@@ -460,32 +490,51 @@ export class Vehicle {
   }
 
   /**
-   * Hold drift and steer to slide. Steering sets the angle; steering back until
-   * the buggy points where it is going ends the slide, and turning in again
-   * starts another. Drifting fills the meter but never boosts by itself.
+   * How hard the body is turned in a slide (rad/s2). The wheel asks for an angle to the direction of
+   * travel, to either side; the body has to be swung there, so it lags, overshoots a little, and passes
+   * through straight on its way from one side to the other without the slide ending.
+   * `across` is the sideways push, times speed, that is bending the path. Angles are positive to the right.
+   */
+  private swing(vf: number, vs: number, across: number, yaw: number, traction: number) {
+    const { drift } = config;
+    const { stats } = this;
+    const speed2 = Math.max(vf * vf + vs * vs, 9);
+    const angle = Math.atan2(-vs, Math.max(vf, 0.1));
+    const swinging = -yaw - across / speed2; // how fast that angle is growing
+    let want: number;
+    if (this.drifting) {
+      want = this.steer * this.slideAngle;
+      // Braking or lifting off puts weight on the nose and the tail steps out; power plants it.
+      const [a, b, c, e] = this.wheels.map((w) => w.compression);
+      const nose = (a + b - c - e) / Math.max(a + b + c + e, 0.2);
+      want += drift.transfer * (nose > 0 ? nose : nose * 0.3) * clamp(angle / 0.2, -1, 1);
+      want = clamp(want, -1.05, 1.05);
+    } else want = angle * (1 - drift.straighten);
+    // A heavy car is slower to swing and harder to stop; one made for sliding swings readily.
+    const nimble = stats.handling * stats.slide;
+    const eager = (drift.swing * nimble) / Math.sqrt(stats.weight);
+    const most = (drift.swingForce * nimble) / Math.sqrt(stats.weight);
+    return -clamp(eager * eager * (want - angle) - 2 * drift.settle * eager * swinging, -most, most) * traction;
+  }
+
+  /**
+   * Hold drift and steer to slide. The slide lasts for as long as drift is held: steering sets how wide it
+   * is and to which side, so it can flow from one bend into the next. It ends when drift is let go, or when
+   * the car has run straight with the wheel centred. Drifting fills the meter but never boosts by itself.
    */
   private updateDrift(input: DriveInput, dt: number) {
     const { drift } = config;
     const grounded = this.groundedWheels > 0;
-    const angle = -this.slipAngle * this.driftDirection;
+    const angle = Math.abs(this.slipAngle);
     if (!this.drifting) {
-      if (input.drift && Math.abs(input.steer) > 0.2 && this.forwardSpeed > drift.minSpeed && grounded && this.driftAmount < 0.35) {
-        this.drifting = true;
-        this.driftSet = false;
-        this.driftDirection = Math.sign(input.steer);
-      }
+      this.drifting = input.drift && Math.abs(input.steer) > 0.2 && this.forwardSpeed > drift.minSpeed && grounded;
     } else {
-      if (angle > drift.cancelAngle * 1.8) this.driftSet = true;
-      const straightened = this.driftSet && grounded && angle < drift.cancelAngle;
-      if (!input.drift || straightened || this.forwardSpeed < drift.minSpeed * 0.7) this.endDrift();
+      const straight = grounded && input.steer === 0 && Math.abs(this.steer) < 0.1 && angle < drift.cancelAngle;
+      if (!input.drift || straight || this.forwardSpeed < drift.minSpeed * 0.7) this.drifting = false;
     }
-    if (this.drifting && grounded && this.driftSet) this.boost.fill(Math.abs(this.slipAngle) / (drift.maxAngle * this.stats.slide), dt * this.stats.charge);
+    if (this.drifting && grounded) this.boost.fill(angle / this.slideAngle, dt * this.stats.charge * this.driftAmount);
     this.driftAmount += ((this.drifting ? 1 : 0) - this.driftAmount) * damp(this.drifting ? drift.enterRate : drift.exitRate, dt);
     if (!this.drifting && this.driftAmount < 0.01) this.driftAmount = 0;
-  }
-
-  private endDrift() {
-    this.drifting = this.driftSet = false;
   }
 
   private fly(dt: number) {
@@ -576,8 +625,8 @@ export class Vehicle {
         const into = this.velocity.x * nx + this.velocity.z * nz;
         if (into < 0) {
           if (into < -4) this.bumps++;
-          this.velocity.x -= nx * into * 1.3;
-          this.velocity.z -= nz * into * 1.3;
+          this.velocity.x -= nx * into * 1.12;
+          this.velocity.z -= nz * into * 1.12;
           // Hitting with the nose turns the nose away, so a wall never pins you.
           const twist = (this.forward.z * nx - this.forward.x * nz) * end;
           this.angular.y -= clamp(twist * into * 0.12, -2, 2);
@@ -608,7 +657,8 @@ export class Vehicle {
     this.lostTime = flipped || away ? this.lostTime + dt : 0;
 
     const sunk = p.y < dimensions.waterLevel + 0.7 && this.track.terrain(p.x, p.z) < dimensions.waterLevel - config.reset.depth;
-    if (sunk || this.lostTime >= config.reset.delay) this.respawn();
+    const molten = p.y - this.rideHeight < this.track.lakeAt(p.x, p.z) + 0.1;
+    if (sunk || molten || this.lostTime >= config.reset.delay) this.respawn();
   }
 
   // ---- Network -----------------------------------------------------------
@@ -620,7 +670,7 @@ export class Vehicle {
     const w = this.angular;
     return [
       p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, w.x, w.y, w.z,
-      this.steer, +this.drifting, this.driftAmount, this.driftDirection, +this.driftSet, this.forwardSpeed, this.sideSpeed,
+      this.steer, +this.drifting, this.driftAmount, this.forwardSpeed, this.sideSpeed,
       this.groundedWheels, this.airTime, +this.hopped, this.boost.stored, this.boost.padLeft,
       this.stun, this.stunLeft, this.immuneLeft, this.lostTime, this.s, this.safeS,
       this.resets, this.landings, this.landingSpeed, this.hops, this.boosts, this.bumps,
@@ -636,25 +686,24 @@ export class Vehicle {
     this.velocity.fromArray(n, 7);
     this.angular.fromArray(n, 10);
     [
-      this.steer, , this.driftAmount, this.driftDirection, , this.forwardSpeed, this.sideSpeed,
+      this.steer, , this.driftAmount, this.forwardSpeed, this.sideSpeed,
       this.groundedWheels, this.airTime, , this.boost.stored, this.boost.padLeft,
       this.stun, this.stunLeft, this.immuneLeft, this.lostTime, this.s, this.safeS,
       this.resets, this.landings, this.landingSpeed, this.hops, this.boosts, this.bumps,
       this.throttle, , c.wheelAngle,
     ] = n.slice(13);
     this.drifting = n[14] === 1;
-    this.driftSet = n[17] === 1;
-    this.hopped = n[22] === 1;
-    this.braking = n[38] === 1;
+    this.hopped = n[20] === 1;
+    this.braking = n[36] === 1;
     for (let i = 0; i < 4; i++) {
-      c.compression[i] = n[40 + i];
-      c.spin[i] = n[44 + i];
+      c.compression[i] = n[38 + i];
+      c.spin[i] = n[42 + i];
       this.wheels[i].grounded = this.groundedWheels > 0;
     }
-    this.surface = SURFACES[n[48]] ?? 'packed';
-    this.boost.ramp = n[49];
-    this.boost.burning = n[50] === 1;
-    this.pull = n[51];
+    this.surface = SURFACES[n[46]] ?? 'packed';
+    this.boost.ramp = n[47];
+    this.boost.burning = n[48] === 1;
+    this.pull = n[49];
     this.updateBasis();
   }
 
@@ -671,7 +720,7 @@ export class Vehicle {
   }
 }
 
-const SURFACES: Surface[] = ['packed', 'deep', 'wet', 'metal', 'water', 'asphalt'];
+const SURFACES: Surface[] = ['packed', 'deep', 'wet', 'metal', 'water', 'asphalt', 'flood', 'lava', 'ice'];
 
 /** Push two buggies apart, the heavier one giving less. Returns how hard they met. */
 export function collideVehicles(a: Vehicle, b: Vehicle): number {
@@ -692,7 +741,7 @@ export function collideVehicles(a: Vehicle, b: Vehicle): number {
   pb.z -= dz * depth * (1 - share);
   const closing = (a.velocity.x - b.velocity.x) * dx + (a.velocity.z - b.velocity.z) * dz;
   if (closing >= 0) return 0;
-  const impulse = -closing * 1.35;
+  const impulse = -closing * 1.15;
   // Boosting into someone sends them flying and barely slows you.
   const { ram } = config.hits;
   const aRams = a.boost.active && !b.boost.active;

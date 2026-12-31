@@ -6,6 +6,7 @@ import { config } from '../config';
 import { lerp, seeded } from '../core/math';
 import { GlowPipeline } from './glow';
 import { GLOW_LAYER } from './materials';
+import { Mirror } from './mirror';
 import type { Quality } from './quality';
 import type { Theme } from './themes';
 
@@ -16,15 +17,23 @@ export class Stage {
   readonly scene = new Scene();
   readonly renderer: WebGLRenderer;
   readonly pipeline = new GlowPipeline();
+  readonly mirror = new Mirror();
   private sky = createSky(noiseTexture());
   private sun = new DirectionalLight();
   private fill = new HemisphereLight();
   private fog = new Fog(0xffffff);
+  private fogBase = { near: 60, far: 1800 };
+  private haze = new Color();
+  private snowColor = new Color('#d8ecfc');
   private toSun = new Vector3(0, 1, 0);
   private lightRight = new Vector3();
   private lightUp = new Vector3();
   private bounce: WebGLRenderTarget | null = null;
   private exposure = 1;
+  /** 1 as usual, lower while the lights are out. */
+  dim = 1;
+  /** 0 as usual, 1 during a blizzard whiteout. */
+  whiteout = 0;
   private quality!: Quality;
   private scale = 1;
   private pixel = new Uint8Array(4);
@@ -65,7 +74,8 @@ export class Stage {
     this.fill.color.set(t.fill[0]);
     this.fill.groundColor.set(t.fill[1]);
     this.fill.intensity = t.fill[2];
-    this.fog.color.set(t.sky.haze);
+    this.haze.set(t.sky.haze);
+    this.fogBase = { near: t.fog.near, far: t.fog.far };
     this.fog.near = t.fog.near;
     this.fog.far = t.fog.far;
     this.exposure = t.exposure;
@@ -75,6 +85,7 @@ export class Stage {
     u.stars.value = t.sky.stars;
     u.sunColor.value.set(t.sunColor);
     u.sunDirection.value.copy(t.sun);
+    this.pipeline.grade(t.grade);
     this.bounceLight(t);
   }
 
@@ -149,7 +160,8 @@ export class Stage {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.quality.pixelRatio) * this.scale);
     this.renderer.setSize(width, height, false);
     const { width: w, height: h } = this.renderer.domElement;
-    if (this.quality.bloom) this.pipeline.setSize(w, h, this.quality.samples);
+    this.mirror.setSize(w, h, this.quality.mirror);
+    if (this.quality.bloom) this.pipeline.setSize(w, h, this.quality.samples, this.quality.shadows ? this.quality.shafts : 0);
     else this.pipeline.dispose();
   }
 
@@ -163,16 +175,25 @@ export class Stage {
   }
 
   render(camera: PerspectiveCamera, time: number) {
-    this.renderer.toneMappingExposure = config.effects.exposure * this.exposure;
+    this.renderer.toneMappingExposure = config.effects.exposure * this.exposure * this.dim;
+    // Drawn straight to the screen, fog is mixed in after exposure, so it has to be dimmed itself.
+    this.fog.near = lerp(this.fogBase.near, 5, this.whiteout);
+    this.fog.far = lerp(this.fogBase.far, 72, this.whiteout);
+    this.fog.color.copy(this.haze).lerp(this.snowColor, this.whiteout * 0.88).multiplyScalar(this.quality.bloom ? 1 : this.dim);
     this.sky.position.copy(camera.position);
     this.sky.material.uniforms.time.value = time;
+    // Up to three pictures of the same moment: where everything stands is worked out once for all of them.
+    this.scene.updateMatrixWorld();
+    this.scene.matrixWorldAutoUpdate = false;
+    this.mirror.render(this.renderer, this.scene, camera);
     if (this.quality.bloom) {
-      this.pipeline.render(this.renderer, this.scene, camera, time);
+      this.pipeline.render(this.renderer, this.scene, camera, time, this.sun);
     } else {
       this.renderer.setRenderTarget(null);
       this.renderer.clear();
       this.renderer.render(this.scene, camera);
     }
+    this.scene.matrixWorldAutoUpdate = true;
   }
 }
 
@@ -227,6 +248,7 @@ function createSky(noise: DataTexture | null) {
       void main() {
         vDirection = position;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w; // as far away as anything can be
       }`,
     fragmentShader: /* glsl */ `
       uniform float time, clouds, stars;
@@ -270,6 +292,7 @@ function createSky(noise: DataTexture | null) {
   });
   const sky = new Mesh(new SphereGeometry(1800, 32, 20), material);
   sky.frustumCulled = false;
-  sky.renderOrder = -1;
+  // After everything solid, so clouds are only worked out where sky really shows.
+  sky.renderOrder = 1;
   return sky;
 }

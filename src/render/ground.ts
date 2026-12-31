@@ -3,8 +3,9 @@ import { clamp, lerp, seeded } from '../core/math';
 import type { Track } from '../track/track';
 import type { Ribbon } from '../track/ribbon';
 import { glows, relief, toy } from './materials';
+import { rained } from './mirror';
 import { color, palette } from './palette';
-import { asphaltTexture, pavingTexture, plankTexture, sandTexture } from './textures';
+import { asphaltTexture, cobbleTexture, pavingTexture, plankTexture, rutTexture, sandTexture } from './textures';
 import type { Theme } from './themes';
 
 const smooth = (a: number, b: number, v: number) => {
@@ -62,7 +63,7 @@ function finish(position: number[], colors: number[], uv: number[] | null, bakes
 export function createLand(track: Track, theme: Theme) {
   const group = new Group();
   const map = theme.paved ? pavingTexture() : sandTexture(9, 1);
-  const material = relief(toy({ map, roughness: theme.paved ? 0.85 : 1 }), map, theme.paved ? 0.05 : 0.7);
+  const material = relief(toy({ map, roughness: theme.paved ? 0.85 : 1 }), map, theme.paved ? { deep: 0.03, tile: 6, worn: 0.75 } : { deep: 0.1, tile: 14, worn: 0.9 });
   const tile = theme.paved ? 6 : 14;
   const { cols, rows, heights } = track;
   const { minX, minZ, cell } = track.bounds;
@@ -114,25 +115,39 @@ export function createLand(track: Track, theme: Theme) {
   return group;
 }
 
+/** How far the driving line leans to the inside of a bend, as a share of half the road. Right is positive. */
+function wornLine(r: Ribbon, i: number) {
+  const REACH = 9;
+  if (!r.closed && (i < REACH || i >= r.count - REACH)) return 0;
+  const a = r.wrap(i - REACH);
+  const b = r.wrap(i + REACH);
+  return clamp((r.dx[a] * r.dz[b] - r.dz[a] * r.dx[b]) * 0.42, -0.34, 0.34);
+}
+
+const TAR = { deep: 0.025, tile: 9, worn: 0.7 };
+
 /** Every road surface: sand with soft shoulders, tarmac with pavements, and decks on legs. */
 export function createRoads(track: Track, lights: CaveLight[], theme: Theme) {
   const group = new Group();
-  const grain = sandTexture(3, 7);
+  const ruts = rutTexture();
+  const stones = cobbleTexture();
   const damp = sandTexture(2, 5);
   const planks = plankTexture();
   const tar = asphaltTexture();
   const materials = {
-    sand: relief(toy({ map: grain, roughness: 0.95 }), grain, 0.35),
-    wet: theme.paved ? relief(toy({ map: tar, roughness: 0.24 }), tar, 0.012) : relief(toy({ map: damp, roughness: 0.28 }), damp, 0.12),
-    metal: relief(toy({ map: planks, roughness: 0.42, metalness: 0.35 }), planks, 0.05),
-    asphalt: relief(toy({ map: tar, roughness: 0.62 }), tar, 0.016),
+    sand: relief(toy({ map: ruts, roughness: 0.95 }), ruts, { deep: 0.16, tile: 9, worn: 0.85 }),
+    cobble: relief(toy({ map: stones, roughness: 0.78 }), stones, { deep: 0.07, tile: 5, worn: 0.5 }),
+    wet: theme.paved ? rained(relief(toy({ map: tar, roughness: 0.3 }), tar, TAR), 0.55) : relief(toy({ map: damp, roughness: 0.28 }), damp, { deep: 0.05, tile: 9, worn: 0.6 }),
+    metal: relief(toy({ map: planks, roughness: 0.42, metalness: 0.35 }), planks, { deep: 0.03, tile: 4, worn: 0.6 }),
+    asphalt: rained(relief(toy({ map: tar, roughness: 0.72 }), tar, TAR), 0.12),
+    ice: relief(toy({ map: damp, roughness: 0.11, metalness: 0.18 }), damp, { deep: 0.025, tile: 8, worn: 0.25 }),
   };
   const base = Object.fromEntries(Object.entries(theme.road).map(([k, hex]) => [k, color(hex)])) as Record<keyof Theme['road'], Color>;
   const c = new Color();
   const land = new Color();
 
   track.ribbons.forEach((ribbon, which) => {
-    const kind = (i: number) => (ribbon.surface[i] === 'metal' || ribbon.surface[i] === 'wet' || ribbon.surface[i] === 'asphalt' ? ribbon.surface[i] : 'sand') as keyof typeof materials;
+    const kind = (i: number) => (ribbon.cobbled[i] ? 'cobble' : ribbon.surface[i] === 'metal' || ribbon.surface[i] === 'wet' || ribbon.surface[i] === 'asphalt' || ribbon.surface[i] === 'ice' ? ribbon.surface[i] : 'sand') as keyof typeof materials;
     const last = ribbon.closed ? ribbon.count : ribbon.count - 1;
     let start = 0;
     while (start < last) {
@@ -167,27 +182,30 @@ export function createRoads(track: Track, lights: CaveLight[], theme: Theme) {
     const profile = deck
       ? [[-1, 0, thick, 0.6], [-1, 0, 0, 0.75], [-0.94, 0, 0, 0.75], [-0.93, 0, 0, 1], [0, 0, 0, 1], [0.93, 0, 0, 1], [0.94, 0, 0, 0.75], [1, 0, 0, 0.75], [1, 0, thick, 0.6], [-1, 0, thick, 0.35]]
       : [
-          [-1, 3.3, 0.2, 1], [-1, 2.2, 0, 1], [-1, 1.2, 0, 1], [-1, 0.4, 0, 1], [-0.95, 0, 0, 1], [-0.5, 0, 0, 0.97], [-0.32, 0, 0, 0.84], [-0.14, 0, 0, 0.98],
-          [0.14, 0, 0, 0.98], [0.32, 0, 0, 0.84], [0.5, 0, 0, 0.97], [0.95, 0, 0, 1], [1, 0.4, 0, 1], [1, 1.2, 0, 1], [1, 2.2, 0, 1], [1, 3.3, 0.2, 1],
+          [-1, 3.3, 0.2, 1], [-1, 2.2, 0, 1], [-1, 1.2, 0, 1], [-1, 0.4, 0, 1], [-0.95, 0, 0, 1.06], [-0.52, 0, 0, 0.95], [-0.32, 0, 0, 0.68], [-0.13, 0, 0, 0.84],
+          [0.13, 0, 0, 0.84], [0.32, 0, 0, 0.68], [0.52, 0, 0, 0.95], [0.95, 0, 0, 1.06], [1, 0.4, 0, 1], [1, 1.2, 0, 1], [1, 2.2, 0, 1], [1, 3.3, 0.2, 1],
         ];
     const n = profile.length;
     for (let i = from; i <= to; i++) {
       const k = ribbon.wrap(i);
       const half = ribbon.half[k];
       const open = shortcut ? 1 : openness(ribbon, k);
+      const line = deck ? 0 : wornLine(ribbon, i);
       profile.forEach(([share, beyond, down, shade], j) => {
-        const v = share * half + Math.sign(share) * beyond;
+        // Packed dark where everyone drives, which is nearer the inside of a bend.
+        const v = (share + line * Math.max(0, 1 - Math.abs(share) / 0.95)) * half + Math.sign(share) * beyond;
         const x = ribbon.x[k] - ribbon.dz[k] * v;
         const z = ribbon.z[k] + ribbon.dx[k] * v;
-        let y = ribbon.y[k] + ribbon.bank[k] * share * half + (shortcut ? 0.025 : 0);
+        let y = ribbon.y[k] + ribbon.bank[k] * clamp(v, -half, half) + (shortcut ? 0.025 : 0);
         const under = track.terrain(x, z);
         if (beyond > 0) y = Math.max(under, lerp(y, under, smooth(0, 3, beyond))) + 0.02;
         position.push(x, y - down, z);
         theme.land(x, z, y, land);
-        c.copy(base[ribbon.surface[k]]).multiplyScalar(shade);
+        c.copy(ribbon.cobbled[k] ? base.cobble : base[ribbon.surface[k]]).multiplyScalar(shade);
         if (!deck) c.lerp(land, smooth(0, theme.paved ? 0.5 : 1.6, beyond) * (open > 0.5 ? 1 : 0.4) + (shortcut && beyond === 0 ? 0.25 : 0));
         colors.push(c.r, c.g, c.b);
-        uv.push(deck ? v / 4 : v / 9, (i * ribbon.step) / (deck ? 4 : 9));
+        const tile = deck ? 4 : ribbon.cobbled[k] ? 5 : 9;
+        uv.push(v / tile, (i * ribbon.step) / tile);
         const at = bakes.length;
         spill(lights, x, y, z, bakes, at, open);
         if (i < to && j < n - 1) {
@@ -278,18 +296,18 @@ export function createShell(track: Track, from: number, to: number, shape: Shell
   return mesh;
 }
 
-/** Glowing coral along both cave walls. */
-export function caveLights(track: Track): CaveLight[] {
+/** Glowing coral, or whatever else, along both walls of a cave. */
+export function caveLights(track: Track, section = 'cave', glow = ['#ff6a52', '#3fe9e2', '#ff8fb0', '#ffb35c']): CaveLight[] {
   const m = track.main;
   const random = seeded(77);
-  const tints = [color('#ff6a52'), color('#3fe9e2'), color('#ff8fb0'), color('#ffb35c')];
+  const tints = glow.map(color);
   const lights: CaveLight[] = [];
-  const cave = m.section.flatMap((s, i) => (s === 'cave' ? [i] : []));
+  const cave = m.section.flatMap((s, i) => (s === section ? [i] : []));
   for (let k = 7; k < cave.length - 5; k += 6) {
     const i = cave[k];
     const side = (k / 6) % 2 < 1 ? -1 : 1;
     const v = side * (m.half[i] + 0.5);
-    lights.push({ x: m.x[i] - m.dz[i] * v, z: m.z[i] + m.dx[i] * v, y: m.y[i] + 0.3 + random() * 2.2, tint: tints[Math.floor(random() * 4)] });
+    lights.push({ x: m.x[i] - m.dz[i] * v, z: m.z[i] + m.dx[i] * v, y: m.y[i] + 0.3 + random() * 2.2, tint: tints[Math.floor(random() * tints.length)] });
   }
   return lights;
 }
@@ -309,7 +327,7 @@ export function createMarkings(ribbon: Ribbon) {
     index.push(at, at + 1, at + 2, at + 1, at + 3, at + 2);
   };
   for (let i = 0; i < ribbon.count; i++) {
-    if (ribbon.gap[i] || ribbon.gap[ribbon.wrap(i + 1)] || ribbon.surface[i] === 'metal') continue;
+    if (ribbon.gap[i] || ribbon.gap[ribbon.wrap(i + 1)] || ribbon.surface[i] === 'metal' || ribbon.cobbled[i]) continue;
     line(i, 0.55, 0.16);
     line(i, -0.55, 0.16);
     if (i % 6 < 2) line(i, 0, 0.2);

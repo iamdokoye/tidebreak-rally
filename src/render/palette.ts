@@ -30,4 +30,10 @@ export const palette = {
 /** Drift sparks by the meter segment being filled: cyan, coral, gold. Index 0 is unused heat. */
 export const chargeColors = ['#ffe9c4', '#19d8ff', '#ff4a35', '#ffb300'] as const;
 
+/** The racer's own paint, and a darker and a paler shade of it. Filled in by the material, so a model fits every colour. */
+export const BODY = 'body';
+export const BODY_DEEP = 'body deep';
+export const BODY_PALE = 'body pale';
+export const SHADES: Record<string, number> = { [BODY]: 1, [BODY_DEEP]: 0.42, [BODY_PALE]: 1.5 };
+
 export const color = (hex: string) => new Color(hex);

@@ -1,7 +1,8 @@
-import {
+import { type Object3D,
   AdditiveBlending, BoxGeometry, BufferGeometry, CapsuleGeometry, Color, CylinderGeometry, DoubleSide, Euler, Group, IcosahedronGeometry, InstancedMesh, Matrix4,
-  Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SphereGeometry, Texture, TorusGeometry, Vector3, type PerspectiveCamera, type ShaderMaterial,
+  Mesh, MeshBasicMaterial, PlaneGeometry, Quaternion, SphereGeometry, Texture, TorusGeometry, Vector3, type Material, type PerspectiveCamera, type ShaderMaterial,
 } from 'three';
+import { dimensions } from '../config';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { damp, seeded } from '../core/math';
 import { SIZE, type Track, type GroundHit, type Place } from '../track/track';
@@ -13,9 +14,16 @@ import { glows, lamp, showRelief, toy, wind } from './materials';
 import { color, palette } from './palette';
 import * as props from './props';
 import type { Quality } from './quality';
+import { createBones, createEdges, createStreetLines, Crabs, STANDS, Tide } from './roadside';
 import { blobTexture } from './textures';
+import { Cover } from './cover';
+import { mirrored } from './mirror';
+import { createLava, createSeams, Smoulder, Weights } from './volcano';
 import type { Theme } from './themes';
 import { Water } from './water';
+import { Wrecks } from './wrecks';
+import type { Breakage } from '../race/breakage';
+import { BREAKS } from '../track/breakables';
 
 interface Buoy {
   home: Vector3;
@@ -24,6 +32,8 @@ interface Buoy {
 }
 
 const FLIP = Math.PI;
+/** Reused every frame, so nothing is left for the browser to clear away mid-race. */
+const scratch = { m: new Matrix4(), q: new Quaternion(), e: new Euler(), p: new Vector3(), one: new Vector3() };
 
 /** Everything that is not a racer: land, road, sea, structures, props and the far background. */
 export class Scenery {
@@ -43,23 +53,50 @@ export class Scenery {
   private sinceSort = 1;
   private forward = new Vector3();
   private quality!: Quality;
+  private moving: Crabs | Weights | null = null;
+  private tides: Tide[] = [];
+  private smoulder: Smoulder | null = null;
+  private wrecks: Wrecks;
+  private cover: Cover | null = null;
+  /** Left out of reflections. */
+  readonly unmirrored: Object3D[] = [];
 
   constructor(private track: Track, readonly theme: Theme) {
     const city = theme.paved;
-    const lights = city ? cityLights(track) : caveLights(track);
+    const volcano = track.layout.lava === true;
+    const frost = track.layout.id === 'frost';
+    const lights = city ? cityLights(track) : volcano ? caveLights(track, 'tube', ['#ff5a1e', '#ff8a2e', '#ff4326']) : frost ? caveLights(track, 'glacier', ['#5ceeff', '#88f4ff', '#4ac4ff']) : caveLights(track);
     this.water = new Water(track, theme);
     this.group.add(this.water.mesh, createLand(track, theme), createRoads(track, lights, theme));
     if (city) {
       this.group.add(createCity(track), createMarkings(track.main), createBarriers(track.main));
       const [a, b] = this.span('tunnel');
       this.group.add(createShell(track, a, b + 1, { height: 8.6, thick: 3, tint: '#8f857c', inner: '#cfc4b6', lights, sealed: true, smooth: true, solid: () => true }));
+    } else if (volcano) {
+      const [a, b] = this.span('tube');
+      const [, , face, pale] = theme.stone;
+      this.group.add(createShell(track, a, b + 1, { height: 9.5, thick: 5, tint: face, inner: pale, lights, sealed: true, solid: () => true }), createSeams(lights), createLava(track, theme));
+      this.group.add((this.smoulder = new Smoulder(track, theme)).group);
+    } else if (frost) {
+      const [a, b] = this.span('glacier');
+      this.group.add(createShell(track, a, b + 1, { height: 9.2, thick: 4.5, tint: '#6ca4c8', inner: '#9be4f5', lights, sealed: true, solid: () => true }));
     } else {
       this.addRock(lights);
       this.addShip();
       this.addDome();
     }
+    this.group.add(createEdges(track, theme), createStreetLines(track));
+    if (!city && !volcano && !frost) this.group.add(createBones(track, Math.round(track.find(-352, 206) / track.main.step), 7, 5));
+    if (track.movers.length) this.group.add((this.moving = volcano || frost ? new Weights(track) : new Crabs(track)).group);
+    this.tides = (track.layout.tides ?? []).map((t) => new Tide(track, t.shortcut, theme));
+    for (const tide of this.tides) this.group.add(tide.group);
     this.addStructures();
     this.addBackground();
+    this.wrecks = new Wrecks(track);
+    this.group.add(this.wrecks.group);
+
+    if (theme.cover) this.group.add(...(this.cover = new Cover(track, theme.cover, this.water.heights)).meshes);
+    this.unmirrored.push(this.water.mesh, ...(this.cover?.meshes ?? []));
 
     const random = seeded(5);
     const beside: Record<'grass' | 'shell' | 'post' | 'coral' | 'cyan', Place[]> = { grass: [], shell: [], post: [], coral: [], cyan: [] };
@@ -70,13 +107,12 @@ export class Scenery {
         const v = side * (m.half[i] + beyond);
         const x = m.x[i] - m.dz[i] * v;
         const z = m.z[i] + m.dx[i] * v;
-        const spot = track.locate(x, 1000, z);
-        if (spot.beyond < 1.2) return;
+        if (track.beyondRoads(x, z) < 1.2 || m.rise[side > 0 ? 1 : 0][i] > 0 || m.cobbled[i]) return;
         const y = track.heightAt(x, z);
         if (y > 0.25) list.push({ x, y: y - 0.03, z, scale, turn: random() * 6.28 });
       };
-      for (let k = 0; k < 4 && !city; k++) put(beside.grass, 2 + random() ** 1.6 * 15, 0.8 + random() * 0.9);
-      if (!city && random() < 0.4) put(beside.shell, 1.6 + random() * 7, 0.8 + random() * 1.2);
+      for (let k = 0; k < 4 && !city && (!volcano || (m.y[i] < 9 && k < 2)) && !frost; k++) put(beside.grass, 2 + random() ** 1.6 * 15, 0.8 + random() * 0.9);
+      if (!city && !volcano && !frost && random() < 0.4) put(beside.shell, 1.6 + random() * 7, 0.8 + random() * 1.2);
       if (!city && i % 5 === 0 && m.section[i] !== 'grove') put(beside.post, 2.6, 1, i % 10 ? -1 : 1);
       if (i % 18 === 0) for (const side of [-1, 1]) put(i % 36 ? beside.coral : beside.cyan, 3.3, 1.15, side);
     }
@@ -84,6 +120,7 @@ export class Scenery {
       const f = new props.PropField(places, near, far, toy({ side: sway ? DoubleSide : 0, roughness: 0.85 }, undefined, sway, stone), options);
       f.addTo(this.group);
       this.fields.push(f);
+      return f;
     };
     if (city) {
       // Flower beds beside the park's jump.
@@ -97,10 +134,19 @@ export class Scenery {
         }
       }
     }
-    field(track.palms, props.palm(true), props.palm(false), 0.022);
-    field(track.rocks, props.rock(true), props.rock(false), 0, {}, 1.3);
+    for (const [name, places] of Object.entries(track.stands)) {
+      const { near, far, sway = 0, reach, shadow, thin, plaster } = STANDS[name];
+      const f = new props.PropField(places, near(), far ? far() : null, toy({ side: thin ? DoubleSide : 0, roughness: 0.85 }, undefined, sway, plaster ? -1 : 0), { reach, shadow });
+      f.addTo(this.group);
+      this.fields.push(f);
+      if (name in BREAKS) this.wrecks.model(name, f.near.geometry, f.near.material as Material);
+    }
+    const palms = field(track.palms, props.palm(true), props.palm(false), 0.022);
+    field(track.rocks, props.rock(true, theme.stone[2]), props.rock(false, theme.stone[2]), 0, {}, 1.3);
     field(track.huts, props.hut(), null);
-    field(track.crates, props.crate(), null, 0, { reach: 180 });
+    const crates = field(track.crates, props.crate(), null, 0, { reach: 180 });
+    this.wrecks.model('palm', palms.near.geometry, palms.near.material as Material);
+    this.wrecks.model('crate', crates.near.geometry, crates.near.material as Material);
     field(beside.grass, props.grass(), null, 0.16, { reach: 75, shadow: false });
     field(beside.shell, props.shell(), null, 0, { reach: 55, shadow: false });
     field(beside.post, props.post(), null, 0, { reach: 140 });
@@ -113,7 +159,7 @@ export class Scenery {
         const v = side * (m.half[i] + 1.5);
         const x = m.x[i] - m.dz[i] * v;
         const z = m.z[i] + m.dx[i] * v;
-        if (track.locate(x, 1000, z).beyond > 1) this.buoys.push({ home: new Vector3(x, track.heightAt(x, z) + 1.15, z), push: new Vector3(), phase: i * 0.7 + side });
+        if (track.beyondRoads(x, z) > 1 && !m.cobbled[i] && !m.rise[side > 0 ? 1 : 0][i]) this.buoys.push({ home: new Vector3(x, track.heightAt(x, z) + 1.15, z), push: new Vector3(), phase: i * 0.7 + side });
       }
     }
     // The light band and the lift ring are the powered parts, so only they glow.
@@ -130,7 +176,7 @@ export class Scenery {
     this.drones.forEach((_, i) => this.droneMeshes[1].setColorAt(i, color(palette.cyan).multiplyScalar(1.7)));
 
     const { tower, rotor } = props.turbine();
-    if (!city) for (const [x, z] of [[470, 150], [500, 40], [520, -80], [380, -330], [250, -370], [80, -380], [-120, -370], [-430, -200], [-460, -60], [-470, 60], [-200, 400], [60, 420], [260, 390]]) this.turbines.push(new Vector3(x * SIZE, 0, z * SIZE));
+    if (!city && !volcano) for (const [x, z] of [[470, 150], [500, 40], [520, -80], [380, -330], [250, -370], [80, -380], [-120, -370], [-430, -200], [-460, -60], [-470, 60], [-200, 400], [60, 420], [260, 390]]) this.turbines.push(new Vector3(x * SIZE, 0, z * SIZE));
     const towers = new InstancedMesh(tower, toy({ roughness: 0.5 }), Math.max(1, this.turbines.length));
     this.turbines.forEach((p, i) => towers.setMatrixAt(i, new Matrix4().makeTranslation(p.x, p.y, p.z)));
     this.rotors = new InstancedMesh(rotor, toy({ roughness: 0.5 }), Math.max(1, this.turbines.length));
@@ -146,6 +192,7 @@ export class Scenery {
 
   /** Free everything, before another map takes its place. */
   dispose() {
+    this.water.forget();
     this.group.removeFromParent();
     this.group.traverse((o) => {
       const { geometry, material } = o as Partial<Mesh>;
@@ -162,27 +209,48 @@ export class Scenery {
   setQuality(q: Quality) {
     this.quality = q;
     showRelief(q.detail);
+    this.cover?.setCount(q.cover);
     this.sinceSort = 1;
   }
 
-  update(time: number, dt: number, camera: PerspectiveCamera, racers: Vector3[], capsules: number[]) {
+  /** Knock over one of the track's breakable things, hit at this speed. */
+  smash(k: number, v: Vector3, from: { x: number; z: number }) {
+    this.wrecks.smash(k, v, from);
+    this.moving?.smash(k, v);
+    this.contacts.stand(this.track.breakables[k].place, false);
+    this.sinceSort = 1;
+  }
+
+  /** The light has changed; what reflects it has to know. */
+  relight(theme: Theme) {
+    this.water.relight(theme);
+    this.smoulder?.relight(theme);
+  }
+
+  update(time: number, dt: number, camera: PerspectiveCamera, racers: Vector3[], capsules: number[], breakage: Breakage | null = null) {
     wind.value = time;
-    this.water.update(time);
+    if (breakage && this.wrecks.update(dt, breakage)) {
+      this.sinceSort = 1;
+      this.contacts.refresh(this.wrecks.hidden);
+    }
+    this.moving?.update(camera, this.quality.far, dt, breakage);
+    for (const tide of this.tides) tide.update(time);
+    this.smoulder?.update(time, camera, this.quality.particles);
+    this.water.update(time, dt);
+    this.cover?.update(camera);
+    this.level(camera);
     this.sinceSort += Math.max(dt, 1 / 120);
     if (this.sinceSort > 0.12) {
       this.sinceSort = 0;
       camera.getWorldDirection(this.forward);
       this.forward.y = 0;
       this.forward.normalize();
-      for (const field of this.fields) field.update(camera, this.forward, this.quality);
+      for (const field of this.fields) field.update(camera, this.forward, this.quality, this.wrecks.hidden);
     }
     this.moveBuoys(time, dt, racers, camera);
 
-    const m = new Matrix4();
-    const q = new Quaternion();
-    const e = new Euler();
-    const p = new Vector3();
-    const one = new Vector3(1, 1, 1);
+    const { m, q, e, p } = scratch;
+    const one = scratch.one.set(1, 1, 1);
     let shown = 0;
     this.drones.forEach(({ home, phase }, i) => {
       if (!this.near(home, camera, 1)) return;
@@ -217,6 +285,19 @@ export class Scenery {
     this.pads.color.setScalar(1.35 + 0.45 * Math.sin(time * 7));
   }
 
+  /** Whether anything on screen reflects: a wet street always does, the sea only where it can be seen. */
+  get reflects() {
+    return this.theme.paved || this.water.unseen < 0.4;
+  }
+
+  /** Where reflections are true: at sea level, or in the city on the street in front of the camera. */
+  private level(camera: PerspectiveCamera) {
+    if (!this.theme.paved) return void (mirrored.mirrorLevel.value = dimensions.waterLevel);
+    const m = this.track.main;
+    const i = m.wrap(m.nearest(camera.position.x + this.forward.x * 14, camera.position.z + this.forward.z * 14));
+    mirrored.mirrorLevel.value += (m.y[i] - mirrored.mirrorLevel.value) * 0.2;
+  }
+
   /** Worth drawing: within a share of the draw distance and not behind the camera. */
   private near(at: { x: number; z: number }, camera: PerspectiveCamera, share: number) {
     const dx = at.x - camera.position.x;
@@ -237,11 +318,9 @@ export class Scenery {
   /** Buoys bob, and swing out of the way of anything that brushes past. */
   private moveBuoys(time: number, dt: number, racers: Vector3[], camera: PerspectiveCamera) {
     let shown = 0;
-    const m = new Matrix4();
-    const p = new Vector3();
-    const q = new Quaternion();
-    const tilt = new Euler();
-    const one = new Vector3(1, 1, 1);
+    const { m, q, p } = scratch;
+    const tilt = scratch.e.set(0, 0, 0, 'XYZ');
+    const one = scratch.one.set(1, 1, 1);
     this.buoys.forEach((buoy, i) => {
       if (!this.near(buoy.home, camera, 0.6)) return;
       for (const racer of racers) {
@@ -279,6 +358,18 @@ export class Scenery {
   private span(name: string): [number, number] {
     const list = this.track.main.section;
     return [list.indexOf(name), list.lastIndexOf(name)];
+  }
+
+  /** Every stretch of a section that comes up more than once. */
+  private runs(name: string) {
+    const { section } = this.track.main;
+    const found: [number, number][] = [];
+    section.forEach((s, i) => {
+      if (s !== name) return;
+      if (section[i - 1] === name) found[found.length - 1][1] = i;
+      else found.push([i, i]);
+    });
+    return found;
   }
 
   private addRock(lights: CaveLight[]) {
@@ -321,7 +412,7 @@ export class Scenery {
       const z = (-290 + random() * 590) * SIZE;
       const size = 7 + random() * 9;
       const y = track.terrain(x, z);
-      if (y < 0.5 || track.locate(x, 1000, z).beyond < size + 13) continue;
+      if (y < 0.5 || track.beyondRoads(x, z) < size + 11) continue;
       const g = lump(new IcosahedronGeometry(size, 4), size * 0.3, 2.4 / size).scale(1, 1.1 + random() * 0.6, 1).translate(x, y - size * 0.3, z);
       cliffs.push(paint(g, random() < 0.5 ? palette.rock : '#d49a68'));
     }
@@ -339,24 +430,31 @@ export class Scenery {
       return [ribbon.x[k] - ribbon.dz[k] * v, ribbon.y[k] + y, ribbon.z[k] + ribbon.dx[k] * v];
     };
     const city = this.theme.paved;
+    const volcano = track.layout.lava === true;
+    const frost = track.layout.id === 'frost';
+    const frame = volcano ? '#4d434b' : palette.white;
     for (const ribbon of track.ribbons) {
       for (let i = 2; i < ribbon.count - 2; i += 6) {
         if (!ribbon.pier[i] || ribbon.gap[i] || ribbon.surface[i] === 'asphalt') continue;
         for (const side of [-1, 1]) {
           const [x, y, z] = at(ribbon, i, side * (ribbon.half[i] - 0.4), -0.4);
           const bottom = Math.min(track.terrain(x, z) - 1, y - 1);
-          solid.push(paint(new CylinderGeometry(0.22, 0.3, y - bottom, 8).translate(x, (y + bottom) / 2, z), city ? palette.metal : palette.trunk));
-          if (ribbon !== m) continue;
+          const below = track.locate(x, bottom, z);
+          if (ribbon === m && below.beyond < 1.5 && Math.abs(below.s - i * m.step) > 100) continue; // another road passes below
+          solid.push(paint(new CylinderGeometry(0.22, 0.3, y - bottom, 8).translate(x, (y + bottom) / 2, z), city ? palette.metal : volcano ? '#4d434b' : frost ? '#7a96b2' : palette.trunk));
+          if (ribbon !== m || volcano || frost) continue;
           solid.push(paint(new CylinderGeometry(0.42, 0.42, 0.5, 10).translate(x, 0.1, z), palette.white));
         }
       }
     }
-    const [from, to] = this.span('boardwalk');
-    for (const side of city ? [] : [-1, 1]) {
+    const [from] = this.span('boardwalk');
+    const rails = city ? [] : volcano ? [...this.runs('crater'), ...this.runs('span')] : frost ? [...this.runs('ridge'), ...this.runs('span')] : [this.span('boardwalk'), this.span('bridge')];
+    for (const [from, to] of rails) for (const side of [-1, 1]) {
       for (const h of [0.55, 1.05]) {
         const line: [number, number, number][] = [];
         for (let i = from; i <= to; i += 4) line.push(at(m, i, side * (m.half[i] + 0.12), h));
-        solid.push(paint(props.pipe(line, h > 1 ? 0.1 : 0.06, 7, line.length * 3), h > 1 ? palette.white : palette.metal));
+        if (line.length < 2) continue;
+        solid.push(paint(props.pipe(line, h > 1 ? 0.1 : 0.06, 7, line.length * 3), h > 1 ? frame : palette.metal));
       }
       for (let i = from; i <= to; i += 2) {
         const [x, y, z] = at(m, i, side * (m.half[i] + 0.12), 0.5);
@@ -373,7 +471,7 @@ export class Scenery {
         const [x, y, z] = at(m, i, -Math.cos(a) * w, Math.sin(a) ** 0.55 * height - 0.8);
         curve.push([x, y, z]);
       }
-      solid.push(paint(props.pipe(curve, 0.42, 12, 48), palette.white));
+      solid.push(paint(props.pipe(curve, 0.42, 12, 48), frame));
       const inner = curve.map(([x, y, z]): [number, number, number] => [x + (m.x[m.wrap(i)] - x) * 0.055, y - 0.42, z + (m.z[m.wrap(i)] - z) * 0.055]);
       light.push(paint(props.pipe(inner.slice(1, -1), 0.07, 6, 48), tint, 1.7));
     };
@@ -382,11 +480,21 @@ export class Scenery {
       const lip = m.gaps[0].from;
       for (const back of [6, 34, 62]) gate(lip - back, back === 34 ? palette.cyan : palette.coral, 8.5);
       for (const [x, z] of [[-196, -208], [-242, -160], [-260, 110], [140, 210], [-120, 217]]) gate(Math.round(track.find(x, z) / m.step), x < -200 ? palette.cyan : palette.coral, 8.5);
+    } else if (volcano) {
+      const lip = m.gaps[0].from;
+      for (const i of [lip - 40, lip, ...this.span('span')]) gate(i, palette.coral, 9);
+      for (const [x, z] of [[-196, 232], [-40, 92], [226, 72], [-86, -204], [192, 178]]) gate(Math.round(track.find(x, z) / m.step), palette.gold);
+    } else if (frost) {
+      const lip = m.gaps[0].from;
+      for (const i of [lip - 36, lip, ...this.span('span')]) gate(i, palette.cyan, 9);
+      for (const [x, z] of [[-138, 228], [-242, 24], [116, 94], [-76, -204], [158, 144]]) gate(Math.round(track.find(x, z) / m.step), palette.cyan);
     } else {
       const [jumpFrom] = this.span('jump');
       for (const i of [from + 6, from + 28, from + 50, jumpFrom + 4]) gate(i, i === jumpFrom + 4 ? palette.coral : palette.cyan);
-      const sprint = this.span('dunes');
-      for (const f of [0.34, 0.62, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
+      const over = this.span('bridge');
+      for (const i of over) gate(i, palette.coral, 9);
+      const sprint = this.span('descent');
+      for (const f of [0.34, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
     }
 
     // Start line: chequers on the ground and the name overhead.
@@ -397,9 +505,9 @@ export class Scenery {
         solid.push(paint(tile, (k + row) % 2 ? palette.white : palette.dark));
       }
     }
-    const board = (text: string, s: number, v: number, y: number, w: number, h: number, bg: string) => {
+    const board = (text: string, s: number, v: number, y: number, w: number, h: number, bg: string, lift?: number) => {
       const p = track.poseAt(s, v);
-      const base = v ? track.heightAt(p.x, p.z) : p.y;
+      const base = lift ?? (v ? track.heightAt(p.x, p.z) : p.y);
       const backing = new RoundedBoxGeometry(w + 0.5, h + 0.5, 0.4, 3, 0.18).rotateY(p.heading + FLIP).translate(p.x, base + y, p.z);
       solid.push(paint(backing, palette.white));
       for (const face of [0, FLIP]) {
@@ -414,7 +522,10 @@ export class Scenery {
     for (const cut of track.shortcuts) {
       const k = Math.round(cut.fromS / m.step);
       const side = Math.sign((cut.ribbon.x[12] - m.x[m.wrap(k)]) * -m.dz[m.wrap(k)] + (cut.ribbon.z[12] - m.z[m.wrap(k)]) * m.dx[m.wrap(k)]);
-      board(cut.name.toUpperCase(), cut.fromS - 14, side * (m.half[m.wrap(k)] + 4.4), 3.1, 4.6, 1.1, '#1d8f8c');
+      const at = m.wrap(Math.round((cut.fromS - 14) / m.step));
+      const rise = m.rise[side > 0 ? 1 : 0][at];
+      // On top of a wall or cliff if there is one, otherwise beside the road.
+      board(cut.name.toUpperCase(), cut.fromS - 14, side * (m.half[at] + (rise ? 0.9 : 3.4)), rise ? 1.6 : 3.1, 4.6, 1.1, '#1d8f8c', rise ? m.y[at] + rise : undefined);
     }
     this.solid(merge(solid), { roughness: 0.5 });
     this.group.add(glows(new Mesh(merge(light), new MeshBasicMaterial({ vertexColors: true }))));
@@ -468,13 +579,17 @@ export class Scenery {
       const r = (640 + random() * 420) * SIZE;
       const size = (45 + random() * 75) * 1.25;
       const [x, z] = [Math.cos(a) * r, Math.sin(a) * r];
-      const peak = lump(new IcosahedronGeometry(size, 4), size * 0.4, 2.2 / size).scale(1.7, 0.85 + random() * 0.6, 1.3).translate(x, -size * 0.42, z);
+      const tall = 0.85 + random() * 0.6;
+      // Round weathered hills, or the cones of older volcanoes.
+      const peak = this.track.layout.lava || this.track.layout.id === 'frost'
+        ? lump(new CylinderGeometry(size * 0.3, size * 1.9, size * 1.5, 26, 9), size * 0.16, 3.4 / size).scale(1.2, tall, 1).translate(x, size * 0.55 * tall, z)
+        : lump(new IcosahedronGeometry(size, 4), size * 0.4, 2.2 / size).scale(1.7, tall, 1.3).translate(x, -size * 0.42, z);
       const p = peak.attributes.position;
       const colors = paint(peak, palette.rock).attributes.color;
       const c = new Color();
       for (let v = 0; v < p.count; v++) {
         const y = p.getY(v);
-        c.set(y < 5 ? palette.sand : y < size * 0.3 ? '#8b9c58' : palette.rock);
+        c.set(this.theme.hills[y < 5 ? 0 : y < size * 0.3 ? 1 : 2]);
         colors.setXYZ(v, c.r, c.g, c.b);
       }
       land.push(peak);
@@ -557,6 +672,11 @@ export class ContactShadows {
   private q = new Quaternion();
   private p = new Vector3();
   private s = new Vector3();
+  private turned = new Quaternion();
+
+  /** Which blob belongs to what, so it can go when the thing does. */
+  private blobs = new Map<Place, { i: number; m: Matrix4 }>();
+  private gone = new Set<Place>();
 
   constructor(private track: Track, private moving = 10) {
     const still: [number, number, number][] = [
@@ -571,7 +691,30 @@ export class ContactShadows {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;
     still.forEach(([x, z, r], i) => this.place(moving + i, x, 1000, z, r, r, 0));
+    [...track.palms, ...track.rocks, ...track.huts, ...track.crates].forEach((place, i) => {
+      const m = new Matrix4();
+      this.mesh.getMatrixAt(moving + i, m);
+      this.blobs.set(place, { i: moving + i, m });
+    });
     for (let i = 0; i < moving; i++) this.hide(i);
+  }
+
+  stand(place: Place, standing: boolean) {
+    const blob = this.blobs.get(place);
+    if (!blob) return;
+    if (standing) {
+      this.gone.delete(place);
+      this.mesh.setMatrixAt(blob.i, blob.m);
+      this.mesh.instanceMatrix.needsUpdate = true;
+    } else {
+      this.gone.add(place);
+      this.hide(blob.i);
+    }
+  }
+
+  /** Bring back the ones whose thing is standing again. */
+  refresh(down: ReadonlySet<Place>) {
+    for (const place of [...this.gone]) if (!down.has(place)) this.stand(place, true);
   }
 
   /** `size` is half the width and half the length. Shrinks and fades out with height. */
@@ -591,7 +734,7 @@ export class ContactShadows {
 
   private place(i: number, x: number, y: number, z: number, width: number, length: number, turn: number) {
     this.track.ground(x, y, z, this.hit);
-    this.q.setFromUnitVectors(UP, this.hit.normal).multiply(new Quaternion().setFromAxisAngle(UP, turn));
+    this.q.setFromUnitVectors(UP, this.hit.normal).multiply(this.turned.setFromAxisAngle(UP, turn));
     this.mesh.setMatrixAt(i, this.m.compose(this.p.set(x, this.hit.height + 0.05, z), this.q, this.s.set(width, 1, length)));
   }
 }

@@ -33,7 +33,7 @@ export class Boost {
 
   /** `width` is the slide angle as a share of the widest allowed. */
   fill(width: number, dt: number) {
-    this.add(((0.7 + config.boost.angleBonus * Math.min(width, 1)) * dt) / config.boost.fillTime);
+    this.add(((0.4 + config.boost.angleBonus * Math.min(width, 1)) * dt) / config.boost.fillTime);
   }
 
   pad() {

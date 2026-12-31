@@ -65,7 +65,7 @@ export class Particles {
           float r = length(gl_PointCoord * 2.0 - 1.0);
           float a = smoothstep(1.0, ${style.glow ? '0.6' : '0.25'}, r) * vOpacity;
           if (a < 0.004) discard;
-          ${style.glow ? 'vec3 c = mix(vTint * 1.7, vec3(1.6), smoothstep(0.4, 0.0, r) * 0.75);' : 'vec3 c = vTint * (1.12 - gl_PointCoord.y * 0.24);'}
+          ${style.glow ? 'vec3 c = mix(vTint * 1.7, vec3(1.6), smoothstep(0.4, 0.0, r) * 0.75);' : 'vec3 c = vTint * (1.14 - gl_PointCoord.y * gl_PointCoord.y * 0.5);'}
           gl_FragColor = vec4(c, a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>

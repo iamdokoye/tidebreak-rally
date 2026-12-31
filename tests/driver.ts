@@ -22,6 +22,7 @@ export const flat = {
   },
   heightAt: () => 0.5,
   terrain: () => 0.5,
+  lakeAt: () => -Infinity,
   locate: () => ({ s: 0, onRoad: true, beyond: -5, shortcut: -1 }),
   respawnPose: () => ({ x: 0, y: 0.5, z: 0, heading: 0 }),
   gridPose: () => ({ x: 0, y: 0.5, z: 0, heading: 0 }),

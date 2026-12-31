@@ -1,5 +1,5 @@
 import type { Race } from '../race/race';
-import { PAINT } from '../race/roster';
+import { paintOf } from '../race/roster';
 import type { Track } from '../track/track';
 
 /** The track from above, with every racer on it. */
@@ -55,11 +55,12 @@ export class Minimap {
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
     c.drawImage(this.road, 0, 0);
     // The player last, so they are always on top.
-    for (const r of [...race.racers.filter((o) => o.id !== me), race.racers[me]]) {
+    for (const r of [...race.racers.filter((o) => o.id !== me && !o.out && o.knockLeft <= 0), race.racers[me]]) {
+      if ((r.out && race.knockout) || r.knockLeft > 0) continue;
       const { x, z } = r.vehicle.current.position;
       c.beginPath();
       c.arc(this.left + x * this.scale, this.top + z * this.scale, r.id === me ? 13 : r.player ? 11 : 8, 0, 7);
-      c.fillStyle = PAINT[r.id];
+      c.fillStyle = paintOf(r);
       c.fill();
       c.lineWidth = r.id === me ? 5 : 3;
       c.strokeStyle = r.id === me ? '#ffffff' : '#120f24';

@@ -15,6 +15,7 @@ const TITLES: Record<Group, string> = {
   air: 'Air',
   reset: 'Auto reset',
   race: 'Race and items',
+  knockout: 'Knockout mode',
   hits: 'Hits and shoves',
   aiEasy: 'Computer drivers: easy',
   aiMedium: 'Computer drivers: medium',

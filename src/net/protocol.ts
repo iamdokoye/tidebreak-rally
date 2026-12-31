@@ -60,17 +60,17 @@ export const unpackInput = (n: unknown): DriveInput => {
 };
 
 const round = (v: number, places: number) => Math.round(v * places) / places;
-/** Up to three items as one number, a base-8 digit each. */
-const packItems = (items: Item[]) => items.reduce((n, item, i) => n + ITEMS.indexOf(item) * 8 ** i, 0);
-const unpackItems = (n: number) => [n % 8, Math.floor(n / 8) % 8, Math.floor(n / 64) % 8].filter((i) => i > 0 && i < ITEMS.length).map((i) => ITEMS[i]);
-export const packMeta = (r: Racer) => [r.progress, r.place, +r.finished, r.time, r.bestLap, packItems(r.items), r.itemDelay, r.shield].map((v) => round(v, 1e3));
+/** Up to three items as one number, a base-16 digit each. */
+const packItems = (items: Item[]) => items.reduce((n, item, i) => n + ITEMS.indexOf(item) * 16 ** i, 0);
+const unpackItems = (n: number) => [n % 16, Math.floor(n / 16) % 16, Math.floor(n / 256) % 16].filter((i) => i > 0 && i < ITEMS.length).map((i) => ITEMS[i]);
+export const packMeta = (r: Racer) => [r.progress, r.place, +r.finished, r.time, r.bestLap, packItems(r.items), r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks].map((v) => round(v, 1e3));
 export function applyMeta(r: Racer, m: number[]) {
-  [r.progress, r.place, , r.time, r.bestLap, , r.itemDelay, r.shield] = m;
+  [r.progress, r.place, , r.time, r.bestLap, , r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks] = m;
   r.finished = m[2] === 1;
   r.items = unpackItems(m[5]);
 }
 
-const KINDS = ['emp', 'decoy', 'mine', 'drone', 'disc'] as const;
+const KINDS = ['emp', 'decoy', 'mine', 'drone', 'disc', 'frost', 'scrap', 'fire'] as const;
 export const packThing = (t: Thing) => [t.id, KINDS.indexOf(t.kind), t.owner, t.target, t.x, t.y, t.z, t.heading, t.age, t.state, t.clock, t.reach, t.vx, t.vy, t.vz, t.dir, t.lane].map((v) => round(v, 1e3));
 export const unpackThing = (n: number[]): Thing => ({
   id: n[0], kind: KINDS[n[1]], owner: n[2], target: n[3], x: n[4], y: n[5], z: n[6], heading: n[7], age: n[8], state: n[9] as Thing['state'], clock: n[10], reach: n[11], vx: n[12], vy: n[13], vz: n[14], dir: n[15] as Thing['dir'], lane: n[16],
@@ -97,14 +97,14 @@ const REST = 500;
 /** One per value of `Vehicle.save()`. */
 const CAR: Field[] = [
   'f', 'f', 'f', 32000, 32000, 32000, 32000, 250, 250, 250, 1000, 1000, 1000, // position, rotation, velocity, turning
-  10000, 'b', 10000, 10000, 'b', 250, 250, // steer, drift, speeds
+  10000, 'b', 10000, 250, 250, // steer, drift, speeds
   'b', REST, 'b', REST, REST, 'b', REST, REST, REST, 'f', 'f', // wheels down, air time, boost, stun, place on the track
   1, 1, 250, 1, 1, 1, 10000, 'b', 2000, // counters, throttle, brake, wheel angle
   5000, 5000, 5000, 5000, 'f', 'f', 'f', 'f', 'b', REST, 'b', 2000, // suspension, wheel spin, surface, boost, pull
 ];
 /** Values only the owner needs, for replaying their own steps. */
-const PRIVATE = new Set([24, 28, 30, 45, 46, 47]);
-const META: Field[] = ['f', 'b', 'b', 'f', 'f', 1, REST, REST];
+const PRIVATE = new Set([22, 26, 28, 43, 44, 45]);
+const META: Field[] = ['f', 'b', 'b', 'f', 'f', 1, REST, REST, REST, 'f', 'b', 'b'];
 const THING: Field[] = [1, 'b', 'b', 'b', 'f', 'f', 'f', 2000, 100, 'b', 200, 100, 100, 100, 100, 'b', 100];
 const PHASES: Phase[] = ['countdown', 'racing', 'done'];
 

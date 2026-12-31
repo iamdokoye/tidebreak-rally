@@ -1,9 +1,10 @@
-import { AdditiveBlending, ConeGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, Quaternion, TorusGeometry, Vector3, type BufferGeometry, type Material } from 'three';
+import { AdditiveBlending, CylinderGeometry, DoubleSide, Group, InstancedMesh, LatheGeometry, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Quaternion, TorusGeometry, Vector2, Vector3, type BufferGeometry, type Material } from 'three';
 import { config, dimensions } from '../config';
 import { lerp } from '../core/math';
 import { STUN, type Vehicle } from '../physics/vehicle';
 import { BUGGIES, DRIVERS } from '../race/roster';
-import { buggyParts, coilGeometry, driverParts, wheelGeometry, wheelLook } from './buggyModels';
+import { carParts, wheelGeometry, wheelLook, type CarParts } from './cars';
+import { coilGeometry, driverParts, type DriverParts } from './drivers';
 import { merge, paint } from './geometry';
 import { glows, toy } from './materials';
 import { color, palette } from './palette';
@@ -20,13 +21,31 @@ interface Link {
   hub: Vector3;
 }
 
-const shared: { arm?: BufferGeometry; coil?: BufferGeometry } = {};
+const shared: { arm?: BufferGeometry; coil?: BufferGeometry; wheel?: BufferGeometry; flame?: BufferGeometry; glass?: MeshStandardMaterial } = {};
+const R = dimensions.wheelRadius;
+const drivers = new Map<string, DriverParts>();
+const driverFor = (id: string) => {
+  let parts = drivers.get(id);
+  if (!parts) drivers.set(id, (parts = driverParts(id)));
+  return parts;
+};
 /** Near and far tyres for each car, built once. */
 const tyres = new Map<string, [BufferGeometry, BufferGeometry]>();
 const tyresFor = (id: string) => {
   let pair = tyres.get(id);
-  if (!pair) tyres.set(id, (pair = [wheelGeometry(true, wheelLook(id)), wheelGeometry(false, wheelLook(id))]));
+  if (!pair) tyres.set(id, (pair = [wheelGeometry(true, wheelLook(id), R), wheelGeometry(false, wheelLook(id), R)]));
   return pair;
+};
+
+/** A flame's length in exhaust radii. */
+const FLAME_LENGTH = 17;
+/** A bright core in a coloured sheath, one exhaust radius wide where it leaves the hole and one unit long. */
+const flameGeometry = () => {
+  const lathe = (points: [r: number, z: number][]) => new LatheGeometry(points.map(([r, z]) => new Vector2(r, z)), 12).rotateX(Math.PI / 2);
+  return merge([
+    paint(lathe([[0.75, 0], [1.25, 0.07], [1.5, 0.18], [1.2, 0.42], [0.6, 0.75], [0, 1]]), palette.thrust, 1.4),
+    paint(lathe([[0.45, 0], [0.8, 0.1], [0.65, 0.3], [0, 0.62]]), '#fff0fb', 1.5),
+  ]);
 };
 
 export type Mood = 'drive' | 'cheer';
@@ -42,14 +61,17 @@ export class BuggyView {
   /** Everything but the wheels, so it can squash without them. */
   private body = new Group();
   private shell: Mesh;
-  /** The body near and far away. */
-  private shells: [BufferGeometry, BufferGeometry];
+  /** The car near and far away. */
+  private parts: [near: CarParts, far: CarParts];
+  private glass: Mesh | null = null;
   private tyres: [BufferGeometry, BufferGeometry];
   /** Spins and flips the whole model without touching the physics. */
   private stunt = new Group();
-  private wheels: { steer: Group; spin: Group; tyre: Mesh; links: Link[] }[] = [];
-  private flames: Mesh;
+  private wheels: { steer: Group; spin: Group; tyre: Mesh; links: Link[]; raise: number }[] = [];
+  private flames: InstancedMesh;
   private flame = 0;
+  /** 0 usually, 1 with the street lights cut: its own lights are then all there is to see of it. */
+  night = 0;
   private squash = 0;
   private squashSpeed = 0;
   private landings = 0;
@@ -64,12 +86,15 @@ export class BuggyView {
   private rock = 0;
   private time = Math.random() * 10;
   private cheer = 0;
+  /** Seconds left of a celebratory arm-pump reaction (knockout, clean hop, surge, hit landed). */
+  private celebrate = 0;
   private from = new Vector3();
   private along = new Vector3();
   private twist = new Quaternion();
+  private place = new Matrix4();
 
   constructor(private vehicle: Vehicle, buggy: number, driver: number, tint: string) {
-    const paintwork = toy({ roughness: 0.27, metalness: 0.18 }, this.open, 0, 0, 0.6);
+    const paintwork = toy({ roughness: 0.27, metalness: 0.18 }, this.open, 0, 0, 0.24, { value: color(tint) });
     // Dust clings to panels, but tyres turn, so it would show as a pale patch on them.
     const running = toy({ roughness: 0.27, metalness: 0.18 }, this.open, 0, 0, 0.12);
     const add = (geometry: BufferGeometry, material: Material, parent: Group = this.body) => {
@@ -81,18 +106,23 @@ export class BuggyView {
       return mesh;
     };
     const { id } = BUGGIES[buggy];
-    const parts = buggyParts(id, tint);
-    const far = buggyParts(id, tint, false);
+    this.parts = carParts(id);
+    const [parts] = this.parts;
     this.tyres = tyresFor(id);
-    this.shells = [parts.body, far.body];
     this.shell = add(parts.body, paintwork);
-    far.glow.dispose();
-    far.brakes.dispose();
     glows(add(parts.glow, this.lights));
     glows(add(parts.brakes, this.brakeLights));
 
-    const who = driverParts(DRIVERS[driver].id);
-    this.driver.position.y = parts.seatY;
+    if (parts.glass) {
+      shared.glass ??= new MeshStandardMaterial({ color: '#bfe6ee', roughness: 0.06, metalness: 0.2, transparent: true, opacity: 0.26, depthWrite: false, side: DoubleSide });
+      this.glass = add(parts.glass, shared.glass);
+    }
+
+    const who = driverFor(DRIVERS[driver].id);
+    const { seat } = parts;
+    // Scaled about the seat, so a bigger driver still sits on it.
+    this.driver.scale.setScalar(seat.size);
+    this.driver.position.set(0, seat.y, seat.z + 0.34 * (1 - seat.size));
     add(who.torso, paintwork, this.driver);
     this.head = add(who.head, paintwork, this.driver);
     this.head.position.set(0, 0.68, 0.32);
@@ -101,30 +131,35 @@ export class BuggyView {
       arm.position.set(s * 0.25, 0.6, 0.28);
       this.arms.push(arm);
     }
-    this.steering = add(paint(new TorusGeometry(0.17, 0.035, 6, 18), palette.rubber), paintwork, this.driver);
+    this.steering = add((shared.wheel ??= paint(new TorusGeometry(0.17, 0.035, 8, 24), palette.rubber)), paintwork, this.driver);
     this.steering.position.set(0, 0.46, -0.16);
     this.body.add(this.driver);
     this.stunt.add(this.body);
     this.group.add(this.stunt);
 
-    const { x, y, z } = parts.thrusters;
-    const cone = (r: number, l: number, s: number) => new ConeGeometry(r, l, 12, 1, true).rotateX(Math.PI / 2).translate(s * x, y, l / 2);
+    // One flame for each hole. Each grows out of its own, so none leaves it as the boost builds up or dies down.
     this.flames = glows(
-      add(
-        merge([-1, 1].flatMap((s) => [paint(cone(0.19, 1.9, s), palette.thrust, 1.4), paint(cone(0.1, 1.15, s), '#fff0fb', 1.5)])),
+      new InstancedMesh(
+        (shared.flame ??= flameGeometry()),
         new MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, blending: AdditiveBlending, depthWrite: false }),
+        parts.exhausts.length,
       ),
     );
-    this.flames.position.z = z;
+    this.flames.frustumCulled = false;
+    this.flames.visible = false;
+    this.body.add(this.flames);
 
     shared.arm ??= paint(new CylinderGeometry(0.036, 0.036, 1, 6), palette.steel);
     shared.coil ??= coilGeometry();
+    const look = wheelLook(id);
     for (const wheel of vehicle.wheels) {
       const steer = new Group();
       const spin = new Group();
       steer.position.copy(wheel.mount);
       const outside = Math.sign(wheel.mount.x);
       const tyre = add(this.tyres[0], running, spin);
+      const [size, width] = wheel.front ? look.front : look.rear;
+      tyre.scale.set(width, size, size);
       steer.add(spin);
       this.stunt.add(steer);
       // Swing arms and a coil spring, stretched between body and hub every frame.
@@ -132,11 +167,11 @@ export class BuggyView {
       const inward = at < 0 ? 0.32 : -0.32;
       const link = (geometry: BufferGeometry, top: Vector3, hub: Vector3) => ({ mesh: add(geometry, paintwork, this.stunt), top, hub });
       this.wheels.push({
-        steer, spin, tyre,
+        steer, spin, tyre, raise: (size - 1) * R,
         links: [
           link(shared.arm, new Vector3(outside * 0.42, -0.16, at + inward), new Vector3(outside * 0.76, 0, at)),
           link(shared.arm, new Vector3(outside * 0.42, -0.16, at - inward), new Vector3(outside * 0.76, 0, at)),
-          link(shared.coil, new Vector3(outside * 0.5, 0.36, at), new Vector3(outside * 0.72, 0.06, at)),
+          ...(look.covered ? [] : [link(shared.coil, new Vector3(outside * 0.5, 0.36, at), new Vector3(outside * 0.72, 0.06, at))]),
         ],
       });
     }
@@ -173,10 +208,11 @@ export class BuggyView {
 
     const angle = lerp(previous.wheelAngle, current.wheelAngle, alpha);
     const detailed = distance < 26;
-    this.shell.geometry = this.shells[detailed ? 0 : 1];
-    this.wheels.forEach(({ steer, spin, tyre, links }, i) => {
+    this.shell.geometry = this.parts[detailed ? 0 : 1].body;
+    if (this.glass) this.glass.visible = detailed;
+    this.wheels.forEach(({ steer, spin, tyre, links, raise }, i) => {
       tyre.geometry = this.tyres[detailed ? 0 : 1];
-      steer.position.y = dimensions.mountY - config.suspension.restLength + lerp(previous.compression[i], current.compression[i], alpha);
+      steer.position.y = raise + dimensions.mountY - config.suspension.restLength + lerp(previous.compression[i], current.compression[i], alpha);
       for (const { mesh, top, hub } of links) {
         mesh.visible = detailed;
         if (!detailed) continue;
@@ -195,20 +231,35 @@ export class BuggyView {
 
     const off = vehicle.stun === STUN.emp && Math.sin(this.time * 47) > -0.3;
     this.brakeGlow += ((vehicle.braking ? 1 : 0) - this.brakeGlow) * Math.min(1, dt * 18);
-    this.brakeLights.color.copy(BRAKE).multiplyScalar(off ? 0.1 : 0.5 + this.brakeGlow * 2);
-    this.lights.color.setScalar(off ? 0.12 : 0.75 + vehicle.throttle * 0.35 + this.flame * 0.5);
+    this.brakeLights.color.copy(BRAKE).multiplyScalar(off ? 0.1 : (0.5 + this.brakeGlow * 2) * (1 + this.night * 9));
+    this.lights.color.setScalar(off ? 0.12 : (0.75 + vehicle.throttle * 0.35 + this.flame * 0.5) * (1 + this.night * 9));
     this.flame = vehicle.boost.power;
     this.flames.visible = this.flame > 0.02;
-    const flicker = this.time * 60;
-    this.flames.scale.set(this.flame, this.flame, this.flame * (1 + 0.16 * Math.sin(flicker) + 0.1 * Math.sin(flicker * 2.3)));
+    if (this.flames.visible) this.animateFlames();
+  }
+
+  private animateFlames() {
+    this.parts[0].exhausts.forEach(({ at, way, r }, i) => {
+      const flicker = this.time * 60 + i * 1.7;
+      const wide = r * (0.6 + 0.4 * this.flame);
+      const long = r * FLAME_LENGTH * this.flame * (1 + 0.16 * Math.sin(flicker) + 0.1 * Math.sin(flicker * 2.3));
+      this.flames.setMatrixAt(i, this.place.compose(at, this.twist.setFromUnitVectors(FORWARD, way), this.along.set(wide, wide, long)));
+    });
+    this.flames.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Brief fist-pump reaction from the driver. */
+  react(seconds = 1.4) {
+    this.celebrate = Math.max(this.celebrate, seconds);
   }
 
   /** Steers with the wheel, throws both arms up to cheer, and flops about when hit. */
   private animateDriver(dt: number) {
     const { vehicle, time } = this;
+    this.celebrate = Math.max(0, this.celebrate - dt);
     const ease = Math.min(1, dt * 8);
     const hit = vehicle.stunLeft > 0 ? 1 : 0;
-    const happy = this.mood === 'cheer' || (vehicle.hopped && vehicle.airTime > 0.08) ? 1 : 0;
+    const happy = this.mood === 'cheer' || this.celebrate > 0 || (vehicle.hopped && vehicle.airTime > 0.08) ? 1 : 0;
     this.cheer += (happy - this.cheer) * ease;
     this.driver.rotation.z += (vehicle.steer * 0.16 + hit * Math.sin(time * 19) * 0.25 - this.driver.rotation.z) * ease;
     this.driver.rotation.x += (hit * 0.25 - this.cheer * 0.08 - this.driver.rotation.x) * ease;
@@ -243,25 +294,46 @@ export class BuggyView {
     this.body.position.y = dimensions.body.bottom * (1 - y); // squash down onto the floor pan
   }
 
+  /** Pressed flat by whoever landed on it, 0 to 1. The wheels stay on the ground. `at` is where the wreck has slid to. */
+  flatten(k: number, at: Vector3, height: number) {
+    const y = 1 - 0.66 * k;
+    this.stunt.scale.set(1 + 0.3 * k, y, 1 + 0.18 * k);
+    this.position.copy(at);
+    this.group.position.copy(at);
+    this.group.position.y -= height * (1 - y);
+    this.flames.visible = false;
+    this.group.visible = true;
+  }
+
+  /** Restore normal scale after respawning from a flatten. */
+  unflatten() {
+    this.stunt.scale.set(1, 1, 1);
+  }
+
+  /** Drop onto its springs, for a car that has just been picked. */
+  settle() {
+    this.squashSpeed += 3.2;
+  }
+
   dispose() {
     this.group.removeFromParent();
-    this.shells.forEach((g) => g.dispose());
-    this.group.traverse((o) => {
-      if (!(o instanceof Mesh)) return;
-      if (!Object.values(shared).includes(o.geometry) && !this.tyres.includes(o.geometry)) o.geometry.dispose();
-      (o.material as Material).dispose();
-    });
+    this.flames.dispose();
+    // The models are shared by everyone in the same car, so they stay.
+    const materials = new Set<Material>();
+    this.group.traverse((o) => o instanceof Mesh && materials.add(o.material as Material));
+    for (const m of materials) if (m !== shared.glass) m.dispose();
   }
 }
 const BRAKE = color(palette.coral);
 
 /** A whole buggy with its driver as one shape, for holograms. */
 export function solidBuggy(buggy: number, driver: number): BufferGeometry {
-  const parts = buggyParts(BUGGIES[buggy].id, palette.cyan, false);
+  const parts = carParts(BUGGIES[buggy].id)[1];
+  const { y, size } = parts.seat;
   const who = driverParts(DRIVERS[driver].id);
-  const tyre = wheelGeometry(false, wheelLook(BUGGIES[buggy].id));
+  const tyre = wheelGeometry(false, wheelLook(BUGGIES[buggy].id), R);
   return merge([
-    parts.body, who.torso.translate(0, parts.seatY, 0), who.head.translate(0, 0.68 + parts.seatY, 0.32),
+    parts.body.clone(), who.torso.scale(size, size, size).translate(0, y, 0), who.head.translate(0, 0.68, 0.32).scale(size, size, size).translate(0, y, 0),
     ...[[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => tyre.clone().translate(x * dimensions.wheelX, -0.32, z * dimensions.wheelZ)),
   ]);
 }

@@ -4,7 +4,7 @@ import { toy } from '../render/materials';
 import { color, palette } from '../render/palette';
 import type { Track } from '../track/track';
 
-const COUNT = 60;
+const COUNT = 120;
 const LIFE = 2.2;
 
 /** Toy panels and bolts knocked off by a hard hit. They bounce, settle and shrink away. */
@@ -27,7 +27,7 @@ export class Debris {
   }
 
   /** `v` is how fast the buggy they came off is going. */
-  scatter(x: number, y: number, z: number, v: Vector3, tint: Color, count: number) {
+  scatter(x: number, y: number, z: number, v: Vector3, tint: Color, count: number, trim = this.trim, size = 1) {
     const floor = this.track.heightAt(x, z, y + 1);
     for (let i = 0; i < count; i++) {
       const n = this.next;
@@ -38,12 +38,12 @@ export class Debris {
       bit.at.set(x, y + 0.4, z);
       bit.v.set(v.x * 0.6 + Math.cos(angle) * out, 5 + Math.random() * 7, v.z * 0.6 + Math.sin(angle) * out);
       const panel = i % 3 === 0;
-      bit.size.set(panel ? 0.5 : 0.16, panel ? 0.06 : 0.16, panel ? 0.34 : 0.22).multiplyScalar(0.8 + Math.random() * 0.5);
+      bit.size.set(panel ? 0.5 : 0.16, panel ? 0.06 : 0.16, panel ? 0.34 : 0.22).multiplyScalar(size * (0.8 + Math.random() * 0.5));
       bit.turn.set(angle, out, 0);
       bit.spin.set(Math.random() * 16 - 8, Math.random() * 16 - 8, Math.random() * 16 - 8);
       bit.floor = floor;
       bit.age = 0;
-      this.mesh.setColorAt(n, panel ? tint : this.trim[i % 3]);
+      this.mesh.setColorAt(n, panel ? tint : trim[i % trim.length]);
     }
     this.mesh.instanceColor!.needsUpdate = true;
   }

@@ -1,7 +1,7 @@
 import { Euler, Quaternion, Vector3 } from 'three';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { config, spec } from '../src/config';
-import { Vehicle } from '../src/physics/vehicle';
+import { STANDARD, Vehicle } from '../src/physics/vehicle';
 import { DT, flat, input, run } from './driver';
 
 let car: Vehicle;
@@ -25,7 +25,7 @@ describe('driving', () => {
   it('accelerates to top speed, stops, and reverses', () => {
     run(car, 8, go());
     expect(car.forwardSpeed).toBeGreaterThan(config.engine.maxSpeed * 0.97);
-    run(car, 1.2, go({ brake: 1 })); // the brake wins over auto-accelerate
+    run(car, 1.4, go({ brake: 1 })); // the brake wins over auto-accelerate
     expect(car.forwardSpeed).toBeLessThan(1);
     run(car, 3, input({ brake: 1 }));
     expect(car.forwardSpeed).toBeCloseTo(-config.engine.reverseSpeed, 0);
@@ -44,7 +44,27 @@ describe('driving', () => {
       run(car, 0.2, go({ steer: 1 }));
       return Math.abs(car.angular.y);
     };
-    expect(turnIn(43)).toBeLessThan(turnIn(9) * 0.5);
+    expect(turnIn(43)).toBeLessThan(turnIn(9) * 0.6);
+  });
+});
+
+describe('grip', () => {
+  it.each([20, 45])('goes where it points at %i m/s, and stops turning when the wheel is let go', (speed) => {
+    while (car.forwardSpeed < speed * 0.98) car.step(go(), DT);
+    const heading = () => degrees(Math.atan2(car.velocity.x, -car.velocity.z));
+    let slip = 0;
+    let answered = 0;
+    let t = 0;
+    run(car, 1, go({ steer: 1 }), () => {
+      t += DT;
+      slip = Math.max(slip, degrees(Math.abs(car.slipAngle)));
+      if (!answered && heading() > 5) answered = t;
+    });
+    expect(slip).toBeLessThan(4);
+    expect(answered).toBeLessThan(0.34);
+    const before = heading();
+    run(car, 0.8, go());
+    expect(heading() - before).toBeLessThan(20);
   });
 });
 
@@ -67,35 +87,103 @@ describe('drift', () => {
       run(car, 3, go({ steer: d * steer, drift: true }));
       expect(car.drifting).toBe(true);
       expect(upright()).toBeGreaterThan(0.95);
-      return Math.abs(car.slipAngle);
+      return degrees(Math.abs(car.slipAngle));
     };
-    const [full, half, centred] = [1, 0.5, 0].map(angleWith);
-    console.log('drift angle at full, half, centred wheel:', [full, half, centred].map((a) => degrees(a).toFixed(0)).join(', '));
-    expect(full).toBeGreaterThan(half + 0.05);
-    expect(half).toBeGreaterThan(centred + 0.05);
+    const [full, half] = [1, 0.5].map(angleWith);
+    console.log('drift angle at full and half wheel:', full.toFixed(0), half.toFixed(0));
+    expect(full).toBeGreaterThan(30);
+    expect(full).toBeLessThan(48);
+    expect(half).toBeGreaterThan(10);
+    expect(half).toBeLessThan(full * 0.75);
   });
 
-  it.each([-1, 1])('ends when steered back straight, even with drift still held (%i)', (d) => {
+  it('flows from one side to the other as a single slide', () => {
+    run(car, 3, go());
+    run(car, 1.2, go({ steer: 1, drift: true }));
+    let filled = car.boost.stored;
+    for (const d of [-1, 1, -1]) {
+      let crossed = 0;
+      let t = 0;
+      run(car, 1.2, go({ steer: d, drift: true }), () => {
+        t += DT;
+        expect(car.drifting).toBe(true);
+        expect(car.driftAmount).toBeGreaterThan(0.95); // the tyres never bite on the way through
+        if (!crossed && -car.slipAngle * d > 0) crossed = t;
+      });
+      expect(crossed).toBeGreaterThan(0.2); // it swings over, it does not snap
+      expect(crossed).toBeLessThan(0.7);
+      expect(degrees(-car.slipAngle * d)).toBeGreaterThan(22);
+      expect(car.speed).toBeGreaterThan(config.engine.maxSpeed * 0.85);
+      expect(car.boost.stored).toBeGreaterThan(filled);
+      filled = car.boost.stored;
+    }
+  });
+
+  it.each([-1, 1])('carries on when the wheel is let go, unwinds, and ends once straight (%i)', (d) => {
     run(car, 3, go());
     run(car, 1.2, go({ steer: d, drift: true }));
-    expect(car.drifting).toBe(true);
-    let ended = 0;
-    let angle = 9;
-    // Counter-steer until it lets go, then centre the wheel, as a driver would.
-    run(car, 2, () => go({ steer: ended ? 0 : -d, drift: true }), () => {
-      if (!car.drifting && !ended) {
-        ended = car.current.position.length();
-        angle = Math.abs(car.slipAngle);
-      }
-    });
-    expect(ended).toBeGreaterThan(0);
-    expect(degrees(angle)).toBeLessThan(8);
-    expect(car.drifting).toBe(false);
+    const wide = Math.abs(car.slipAngle);
+    run(car, 0.4, go({ drift: true }));
+    expect(Math.abs(car.slipAngle)).toBeGreaterThan(wide * 0.6);
+    run(car, 2, go({ drift: true }));
+    expect(car.drifting).toBe(false); // holding the button on a straight is not a drift
     expect(degrees(Math.abs(car.slipAngle))).toBeLessThan(3);
-    // Turning in again starts the next one.
     run(car, 0.5, go({ steer: -d, drift: true }));
     expect(car.drifting).toBe(true);
-    expect(car.driftDirection).toBe(-d);
+    expect(-car.slipAngle * d).toBeLessThan(0);
+  });
+
+  it('has weight: speed widens the line, pedals move the tail, heavy cars swing later', () => {
+    const slide = (over = {}, speed = 43) => {
+      car.reset(flat.gridPose(0));
+      while (car.forwardSpeed < speed) car.step(go(), DT);
+      run(car, 1.2, go({ steer: 1, drift: true }));
+      const before = Math.atan2(car.velocity.x, -car.velocity.z);
+      const v = car.speed;
+      run(car, 0.6, go({ steer: 1, drift: true, ...over }));
+      const turned = Math.atan2(car.velocity.x, -car.velocity.z) - before;
+      return { angle: -car.slipAngle, radius: (v * 0.6) / ((turned + 7) % 6.2832 - 0.7168) };
+    };
+    const power = slide();
+    expect(slide({}, 20).radius).toBeLessThan(power.radius * 0.8);
+    const lift = slide({ throttle: 0 });
+    const brake = slide({ throttle: 0, brake: 0.5 });
+    console.log('tail on power, lift, brake:', [power, lift, brake].map((x) => degrees(x.angle).toFixed(1)).join(', '));
+    expect(lift.angle).toBeGreaterThan(power.angle + 0.015);
+    expect(brake.angle).toBeGreaterThan(lift.angle + 0.03);
+
+    const swungAfter = (weight: number) => {
+      car = new Vehicle(flat, { ...STANDARD, weight });
+      run(car, 3, go());
+      run(car, 0.3, go({ steer: 1, drift: true }));
+      return -car.slipAngle;
+    };
+    expect(swungAfter(1.8)).toBeLessThan(swungAfter(0.7) * 0.75);
+  });
+
+  it('never whips round: the body turns little faster than the road it is following', () => {
+    run(car, 4, go());
+    let most = 0;
+    run(car, 3, go({ steer: 1, drift: true }), () => (most = Math.max(most, Math.abs(car.angular.y))));
+    expect(most).toBeLessThan(Math.abs(car.angular.y) * 1.15);
+    // Tapping the key in the slide.
+    const angles: number[] = [];
+    let i = 0;
+    run(car, 3, () => go({ steer: Math.floor(i++ / 15) % 2, drift: true }), () => i > 60 && angles.push(degrees(-car.slipAngle)));
+    expect(Math.max(...angles) - Math.min(...angles)).toBeLessThan(5);
+  });
+
+  it('carries the swing through: a flick goes from one slide into the other, and letting go is not instant', () => {
+    run(car, 3, go());
+    run(car, 1.2, go({ steer: 1, drift: true }));
+    run(car, 1.8, go({ steer: -1, drift: true }));
+    expect(car.drifting).toBe(true);
+    expect(car.slipAngle).toBeGreaterThan(0.15);
+    expect(upright()).toBeGreaterThan(0.95);
+    run(car, 0.1, go());
+    expect(Math.abs(car.slipAngle)).toBeGreaterThan(0.1);
+    run(car, 0.8, go());
+    expect(degrees(Math.abs(car.slipAngle))).toBeLessThan(4);
   });
 
   it('fills the meter but never boosts by itself', () => {

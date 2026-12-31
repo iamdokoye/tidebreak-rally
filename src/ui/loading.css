@@ -1,0 +1,220 @@
+/* The loading screen: full-bleed key art of the track being loaded, bold top-left title,
+   and a sleek bottom progress strip. Everything moves by transform alone so it stays smooth while JS warms up. */
+#loading {
+  --p: 0;
+  --side: max(28px, 3.6vw, var(--inset-x));
+  --sky: #3d2a78, #a44a86 44%, #f4735f 78%, #ffb266;
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  overflow: hidden;
+  background: linear-gradient(var(--sky));
+  color: var(--text);
+  transition: opacity 0.35s, visibility 0s;
+}
+#loading[data-map='city'] {
+  --sky: #11133c, #35296f 48%, #8d3f7c 80%, #f07a72;
+}
+#loading[data-map='ember'] {
+  --sky: #241d3b, #5a2f4c 44%, #b04a3c 78%, #ff9450;
+}
+#loading[data-map='frost'] {
+  --sky: #162452, #2b548a 46%, #7cb8dc 80%, #d4ecfa;
+}
+/* Kept in the page for the next load. Hidden for good after the fade, so it costs the race nothing. */
+#loading[hidden] { display: block !important; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.35s, visibility 0s 0.35s; }
+#loading[hidden] * { animation-play-state: paused !important; }
+#loading svg { display: block; }
+
+/* Full-bleed hero artwork with a very gentle push-in. */
+#loading .art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 60% 48%;
+  transform: scale(1.01);
+  animation: kenburns 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes kenburns {
+  from { transform: scale(1.01) translate3d(0, 0, 0); }
+  to { transform: scale(1.06) translate3d(-0.8%, -0.6%, 0); }
+}
+
+/* Dark bottom scrim so typography and progress bar stay crisp over sand, cobbles or lava; soft corner depth for the logo. */
+#loading .vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 56% 42% at 14% 12%, rgb(16 10 34 / 0.28), transparent 72%),
+    linear-gradient(to top, rgb(7 6 16 / 0.94) 0%, rgb(10 8 22 / 0.72) 20%, rgb(10 8 22 / 0.18) 38%, transparent 56%);
+}
+
+/* Bold top-left title matching the key-art poster layout. */
+#loading .logo {
+  position: absolute;
+  left: var(--side);
+  top: max(18px, 3.6vh, var(--inset-top));
+  width: clamp(260px, 43vw, 620px);
+  height: auto;
+  filter: drop-shadow(0 12px 28px rgb(8 5 22 / 0.55));
+}
+
+/* Bottom HUD strip: progress track + track title, status, tip and percentage. */
+#loading .hud {
+  position: absolute;
+  inset: auto var(--side) calc(max(22px, 3.8vh) + var(--inset-bottom));
+  display: grid;
+  gap: 16px;
+}
+
+#loading .bar {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.18);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.4);
+  overflow: visible;
+}
+#loading .bar .fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--sun), var(--gold) 58%, var(--pink) 88%, var(--cyan));
+  box-shadow: 0 0 18px rgb(255 106 60 / 0.5);
+  transform: scaleX(var(--p));
+  transform-origin: left;
+  transition: transform 0.24s ease-out;
+}
+#loading .bar .spark {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(var(--p) * 100%));
+  transition: transform 0.24s ease-out;
+  pointer-events: none;
+}
+#loading .bar .spark::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 22px;
+  height: 11px;
+  translate: -50% -50%;
+  border-radius: 999px;
+  background: #efffff;
+  box-shadow: 0 0 14px 3px var(--cyan), 0 0 6px #fff;
+}
+#loading.reset .bar :is(.fill, .spark) { transition: none; }
+
+#loading .words {
+  display: grid;
+  grid-template-columns: auto minmax(0, 52ch) auto;
+  justify-content: space-between;
+  align-items: end;
+  gap: 8px 36px;
+}
+#loading .meta {
+  display: grid;
+  gap: 4px;
+}
+#loading h1 {
+  margin: 0;
+  font: italic 800 clamp(26px, min(5.4vh, 7.6vw), 48px)/0.95 var(--display);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-shadow: 0 3px 16px rgb(0 0 0 / 0.65);
+}
+#loading [role='status'] {
+  min-height: 1.3em;
+  margin: 0;
+  color: var(--gold);
+  font-size: clamp(13px, 2vh, 17px);
+  font-weight: 600;
+  line-height: 1.3;
+  text-shadow: 0 2px 10px rgb(0 0 0 / 0.65);
+}
+#loading .tip {
+  margin: 0 0 2px;
+  color: rgb(246 243 255 / 0.88);
+  font-size: clamp(13px, 1.95vh, 17px);
+  line-height: 1.4;
+  text-wrap: balance;
+  text-shadow: 0 2px 10px rgb(0 0 0 / 0.7);
+}
+#loading output {
+  min-width: 3.1ch;
+  font: italic 800 clamp(40px, min(8.6vh, 12vw), 72px)/0.88 var(--display);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  text-shadow: 0 4px 18px rgb(0 0 0 / 0.65);
+}
+#loading output::after {
+  content: '%';
+  margin-left: 2px;
+  color: var(--gold);
+  font-size: 0.48em;
+}
+#loading.failed :is(output, .tip, .bar) { visibility: hidden; }
+
+/* Multiplayer room crew list sits cleanly above the bottom bar. */
+#loading ol {
+  position: absolute;
+  left: var(--side);
+  right: var(--side);
+  bottom: calc(max(132px, 22vh) + var(--inset-bottom));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 860px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 760px) {
+  #loading .logo {
+    top: max(18px, 3vh, var(--inset-top));
+    width: clamp(220px, 68vw, 360px);
+  }
+  #loading .art { object-position: 64% 46%; }
+  #loading .words {
+    grid-template-columns: 1fr auto;
+    align-items: end;
+    gap: 10px 18px;
+  }
+  #loading .tip {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  #loading ol {
+    grid-template-columns: 1fr 1fr;
+    bottom: calc(max(176px, 28vh) + var(--inset-bottom));
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  #loading .logo {
+    top: max(14px, var(--inset-top));
+    width: clamp(190px, 30vw, 290px);
+  }
+  #loading .hud {
+    bottom: calc(max(14px, 2.8vh) + var(--inset-bottom));
+    gap: 10px;
+  }
+  #loading .words {
+    grid-template-columns: auto minmax(0, 46ch) auto;
+  }
+  #loading .tip { grid-area: auto; }
+  #loading ol {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    bottom: calc(max(98px, 22vh) + var(--inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #loading .art { animation: none; }
+}

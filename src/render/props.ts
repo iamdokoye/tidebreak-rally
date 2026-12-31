@@ -18,7 +18,7 @@ export const pipe = (points: [number, number, number][], radius: number, sides =
  * level is decided a few times a second from the camera position.
  */
 export class PropField {
-  private near: InstancedMesh;
+  readonly near: InstancedMesh;
   private far: InstancedMesh | null;
   private matrices: Matrix4[];
   private reach: number;
@@ -42,13 +42,14 @@ export class PropField {
     if (this.far) group.add(this.far);
   }
 
-  update(camera: PerspectiveCamera, forward: Vector3, quality: Quality) {
+  update(camera: PerspectiveCamera, forward: Vector3, quality: Quality, hidden: ReadonlySet<Place>) {
     const reach = this.reach <= 1 ? this.reach * quality.far : this.reach * Math.min(1, quality.far / 420);
     let near = 0;
     let far = 0;
     const { x, z } = camera.position;
     for (let i = 0; i < this.places.length; i++) {
       const p = this.places[i];
+      if (hidden.has(p)) continue;
       const dx = p.x - x;
       const dz = p.z - z;
       const d = Math.hypot(dx, dz);
@@ -99,7 +100,7 @@ export function palm(detailed: boolean): BufferGeometry {
   return merge(parts);
 }
 
-export const rock = (detailed: boolean) => paint(lump(new IcosahedronGeometry(1, detailed ? 4 : 1), 0.3, 1.6).scale(1, 0.85, 1), palette.rock);
+export const rock = (detailed: boolean, tint: string = palette.rock) => paint(lump(new IcosahedronGeometry(1, detailed ? 4 : 1), 0.3, 1.6).scale(1, 0.85, 1), tint);
 
 /** A beach hut whose curved roof is a solar sail. Faces -Z. */
 export function hut(): BufferGeometry {

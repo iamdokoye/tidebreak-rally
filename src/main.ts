@@ -1,3 +1,6 @@
+import { chapterOpen, nextStage, stageOpen } from './championship/progress';
+import { StageRun } from './championship/run';
+import { BOSS, CHAPTERS, setup } from './championship/stages';
 import { config, dimensions } from './config';
 import { startLoop } from './core/loop';
 import { Sound } from './audio/sound';
@@ -8,9 +11,12 @@ import { entrant, GuestGame, HostGame, type Game } from './net/games';
 import type { Player } from './net/protocol';
 import { cleanCode, GuestRoom, HostRoom, type Lobby, type Room, type RoomEvents } from './net/room';
 import { followSite, invitedTo, playable } from './net/site';
-import { ITEM_NAMES, warningFor } from './race/items';
-import { computersFor, fillGrid, Race, type RaceEvent } from './race/race';
-import { MODES, type Rules } from './race/rules';
+import { ITEM_NAMES, warningFor, type Warning } from './race/items';
+import { GhostRecorder, loadGhost, saveGhost, type GhostRun } from './race/ghost';
+import { fillGrid, formatTime, keepCars, Race, seatOf, type RaceEvent } from './race/race';
+import { overhead } from './race/knockout';
+import { PAINT, paintOf } from './race/roster';
+import { alone, modeAfter, MODES, type Rules } from './race/rules';
 import { openness } from './render/ground';
 import { palette } from './render/palette';
 import { QualityControl, type Quality } from './render/quality';
@@ -18,11 +24,12 @@ import { RaceView } from './render/raceView';
 import { Scenery } from './render/scenery';
 import { Stage } from './render/stage';
 import { nextFrame, timeFrames, warmUp } from './render/warmUp';
-import { themes } from './render/themes';
-import { trackFor, type MapId } from './track/maps';
+import { altLight, themes, type Theme } from './render/themes';
+import { MAPS, trackFor, type MapId } from './track/maps';
 import { changes, DebugPanel, restoreTuning, tunable } from './ui/debugPanel';
 import { Hud } from './ui/hud';
-import { loadPlayer, loadRules, savePlayer, saveRules } from './ui/profile';
+import { loadPlayer, loadProgress, loadRules, savePlayer, saveProgress, saveRules } from './ui/profile';
+import { LoadingScreen } from './ui/loading';
 import { Screens, seatRows } from './ui/screens';
 import { SettingsStore } from './ui/settings';
 import { SettingsMenu } from './ui/settingsMenu';
@@ -34,8 +41,20 @@ const settings = new SettingsStore();
 const player = loadPlayer();
 /** What this player last chose. A guest's room uses the host's instead. */
 const rules = loadRules();
+/** Stars won in the championship. */
+const stars = loadProgress();
+/** While developing, `?unlock` opens everything and saves nothing. */
+const practice = import.meta.env.DEV && new URLSearchParams(location.search).has('unlock');
+if (practice) for (const list of Object.values(stars)) list.fill(1);
 /** The map on screen. */
 let map = rules.map;
+/** The player's own car drives across the loading screen. */
+const myPaint = () => PAINT[seatOf(0, 1, { ...rules, mode: 'coop' })];
+const loader = new LoadingScreen(find('#loading'));
+loader.start(map, myPaint());
+// Shown before the work that follows, which holds the page still.
+await nextFrame();
+await nextFrame();
 let track = trackFor(map);
 
 // ---- Picture and sound -------------------------------------------------------
@@ -45,11 +64,12 @@ const quality = new QualityControl(applyQuality, (scale) => stage.setScale(scale
 const stage = openStage();
 let scenery = new Scenery(track, themes[map]);
 stage.scene.add(scenery.group);
+stage.mirror.hidden = scenery.unmirrored;
 function openStage() {
   try {
     return new Stage(find<HTMLCanvasElement>('#view'), quality.level, themes[map]);
   } catch (e) {
-    find('#loading span').textContent = 'This browser cannot show 3D graphics. Try an up-to-date Chrome, Safari, Edge or Firefox.';
+    loader.fail('This browser cannot show 3D graphics. Try an up-to-date Chrome, Safari, Edge or Firefox.');
     throw e;
   }
 }
@@ -68,6 +88,10 @@ hud.setTrack(track);
 /** The race on screen, or null in the menus. */
 let game: Game | null = null;
 let room: Room | null = null;
+/** The championship stage being raced, and how it is going. */
+let attemptAt: { chapter: number; index: number; run: StageRun; stars: number | null; unsaved?: boolean } | null = null;
+/** Time trial ghost recording and previous record for this track. */
+let trialState: { recorder: GhostRecorder; best: GhostRun | null; saved: boolean; beat: number | null } | null = null;
 /** Behind the menus: the grid, parked. */
 let parade: Race | null = null;
 let time = 0;
@@ -89,21 +113,20 @@ const note = { text: '' };
 let loading = true;
 function progress(share: number, text?: string) {
   if (share < 1) room?.setLoad(share);
-  find('#loading u').style.transform = `scaleX(${Math.max(0.03, share)})`;
-  if (text) find('#loading span').textContent = text;
+  loader.progress(share, text);
 }
 function cover(on: boolean) {
   loading = on;
-  find('#loading').hidden = !on;
+  loader.show(on);
   if (!on) room?.setLoad(1);
   drawCrew();
 }
 
 /** Online, the loading screen shows how far everyone is. */
 function drawCrew() {
-  const crew = find('#loading ol');
+  const { crew } = loader;
   crew.hidden = !loading || !room;
-  if (!crew.hidden) crew.replaceChildren(...seatRows(lobby, computersFor(lobby.players.length, room!.rules)));
+  if (!crew.hidden) crew.replaceChildren(...seatRows(lobby, room!.rules));
 }
 
 /** Swap the scene for another map's. Takes a second or so: only behind the loading screen. */
@@ -117,13 +140,23 @@ function useMap(next: MapId) {
   scenery = new Scenery(track, themes[map]);
   scenery.setQuality(quality.level);
   stage.scene.add(scenery.group);
-  stage.setTheme(themes[map]);
+  stage.mirror.hidden = scenery.unmirrored;
+  light(themes[map]);
   hud.setTrack(track);
 }
+/** The hour of the day on screen. */
+let lit = themes[map];
+function light(theme: Theme) {
+  if (theme === lit) return;
+  lit = theme;
+  stage.setTheme(theme);
+  scenery.relight(theme);
+}
+const altLights = { coral: altLight('coral'), city: altLight('city'), ember: altLight('ember'), frost: altLight('frost') };
 
-function show(race: Race, me: number, showroom: boolean) {
+function show(race: Race, me: number, showroom: boolean, ghost: GhostRun | null = null) {
   const old = view;
-  view = new RaceView(stage, scenery, race, me);
+  view = new RaceView(stage, scenery, race, me, ghost);
   view.showroom = showroom;
   view.setQuality(quality.level);
   view.rays.lines.visible = rays;
@@ -147,28 +180,43 @@ window.addEventListener('resize', resize);
 
 /** Park everyone on the grid behind the menu. */
 function park(players: Player[] = [player], by: Rules = { ...rules, mode: 'coop' }) {
+  let grid = fillGrid(players.map(entrant), 7, by);
+  const seat = grid.findIndex((r) => r.player === player.id);
+  const mine = seat < 0 ? grid.length - 1 : seat;
+  if (parade && by.map === map) grid = keepCars(parade.racers, grid);
+  // Same grid, same view: only the cars that changed are swapped, and everyone else stays put.
+  if (parade && view?.showroom && by.map === map && parade.racers.length === grid.length && parade.rules.mode === by.mode && view.me === mine) {
+    grid.forEach(({ buggy, driver, player: who, name }, i) => {
+      Object.assign(parade!.racers[i], { player: who, name });
+      view!.recast(i, buggy, driver);
+    });
+    return;
+  }
+  const winding = view?.showroom ? view.winding : 0;
   useMap(by.map);
-  parade = new Race(track, fillGrid(players.map(entrant), 7, by), 7, by);
-  const mine = parade.racers.findIndex((r) => r.player === player.id);
-  show(parade, mine < 0 ? parade.racers.length - players.length : mine, true);
+  light(themes[map]);
+  parade = new Race(track, grid, 7, by);
+  show(parade, mine, true);
+  view!.winding = winding;
   for (let i = 0; i < 40; i++) stepParade();
 }
-/** The same, with the loading screen up while the map changes. */
+/** Maps whose race shaders and camera views have already been warmed up at the current quality level. */
+const warmed = new Set<string>();
+const warmKey = (id: MapId) => `${id}:${quality.level.name}`;
+
+/** Park on another track behind the menu without triggering a loading screen. */
 async function visit(players: Player[], by: Rules) {
+  if (!opened) return;
   if (by.map === map) {
-    if (opened) park(players, by);
+    park(players, by);
     if (!loading) room?.setLoad(1);
     return;
   }
-  if (!opened) return;
   const mine = ++loads;
-  progress(0.03, themes[by.map].loading);
-  cover(true);
   await nextFrame();
-  if (mine !== loads) return;
+  if (mine !== loads || game) return;
   park(players, by);
-  await warmUp(stage, scenery, view!, track, 5, (share) => mine === loads && progress(share));
-  if (mine === loads) cover(false);
+  if (!loading) room?.setLoad(1);
 }
 function stepParade() {
   parade!.clock = -dimensions.countdown;
@@ -185,10 +233,13 @@ function toMenu(error = '') {
     return drawCrew();
   }
   const wasSolo = !!game && !room;
+  const stageLeft = attemptAt;
   attempt++;
   stopLoading();
   game = null;
   room = null;
+  attemptAt = null;
+  trialState = null;
   hud.show(false);
   settingsMenu.setRacing(false);
   trouble(null);
@@ -196,6 +247,10 @@ function toMenu(error = '') {
   sound.playMusic('menu');
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   lobby = emptyLobby();
+  if (stageLeft && !error) {
+    const { chapter, index, stars: won } = stageLeft;
+    return screens.showChampionship(chapter, won ? undefined : index);
+  }
   void visit([player], { ...rules, mode: 'coop' });
   screens.show(error ? 'join' : wasSolo ? 'home' : 'title', error);
 }
@@ -231,28 +286,50 @@ function drawLobby() {
   void visit(players, room!.rules);
 }
 
-async function begin(next: Game) {
+async function begin(next: Game, at: typeof attemptAt = null) {
   const mine = ++loads;
   driver.touch.release();
   void goFullScreen(); // must happen inside the tap
-  progress(0.03, themes[next.race.rules.map].loading);
-  cover(true);
+  const nextMap = next.race.rules.map;
+  const needWork = nextMap !== map || !warmed.has(warmKey(nextMap));
+  let covered = false;
+  const showLoader = () => {
+    if (covered) return;
+    covered = true;
+    loader.start(nextMap, paintOf(next.race.racers[next.me]), next.race.rules.mode);
+    cover(true);
+  };
   sound.hush();
   screens.show(null);
   hud.show(false);
-  await nextFrame();
-  if (mine !== loads) return;
-  useMap(next.race.rules.map);
+  if (needWork) {
+    showLoader();
+    await nextFrame();
+    if (mine !== loads) return;
+  }
+  useMap(nextMap);
   quality.beforeRace();
   game = next;
+  attemptAt = at;
+  const isTrial = !at && next.race.rules.mode === 'trial';
+  trialState = isTrial ? { recorder: new GhostRecorder(), best: loadGhost(nextMap), saved: false, beat: null } : null;
+  light(at?.run.stage.alt ? altLights[map] : themes[map]);
   parade = null;
-  finishedFor = sinceResults = 0;
+  finishedFor = sinceResults = bossNews.left = 0;
   note.text = '';
-  show(next.race, next.me, false);
+  show(next.race, next.me, false, trialState?.best ?? null);
+  view!.mark = at ? (at.index === BOSS ? 0 : at.run.mark) : -1;
+  hud.setGoal(at?.run ?? null, trialState?.best ?? null);
   sound.forget(next.race.racers[next.me].vehicle);
   (document.activeElement as HTMLElement | null)?.blur();
-  await warmUp(stage, scenery, view!, track, 10, (share) => mine === loads && progress(share));
-  if (mine !== loads) return;
+  if (needWork) {
+    await warmUp(stage, scenery, view!, track, 10, (share) => mine === loads && progress(share));
+    if (mine !== loads) return;
+    warmed.add(warmKey(nextMap));
+  } else if (next.race.twist.trick === 'dark') {
+    await stage.compile(view!.chase.camera);
+    if (mine !== loads) return;
+  }
 
   // Online, everyone starts together: whoever is quicker waits here.
   room?.setLoad(1);
@@ -260,15 +337,19 @@ async function begin(next: Game) {
   const waited = performance.now();
   const waitingFor = () => (next instanceof HostGame ? next.waitingFor : next instanceof GuestGame && !next.started ? 'the host' : null);
   while (waitingFor() && performance.now() - waited < 25000) {
+    showLoader();
     progress(1, `Waiting for ${waitingFor()}`);
     await nextFrame();
     if (mine !== loads) return;
   }
   sound.playMusic('race');
   hud.show(true);
-  settingsMenu.setRacing(true);
+  if (at) hud.say(at.run.text, 5);
+  else if (next.race.knockout) hud.say(`Everyone is safe for ${config.knockout.grace} seconds. Then hop onto a car!`, 5);
+  else if (trialState) hud.say(trialState.best ? `Beat your ghost (${formatTime(trialState.best.time)})` : 'Set your first ghost time!', 4);
+  settingsMenu.setRacing(true, !room);
   view!.chase.snap();
-  cover(false);
+  if (covered || loading) cover(false);
 }
 let loads = 0;
 
@@ -347,37 +428,67 @@ function rematch() {
     room.askAgain();
     asked = true;
     sinceResults = 9;
-  } else solo();
+  } else if (!attemptAt) solo();
+  else if (attemptAt.stars && attemptAt.index < BOSS) enter(attemptAt.chapter, attemptAt.index + 1);
+  else if (attemptAt.stars && chapterOpen(stars, attemptAt.chapter + 1)) enter(attemptAt.chapter + 1, nextStage(stars, attemptAt.chapter + 1));
+  else restart();
+}
+/** The same race again. */
+function restart() {
+  if (attemptAt) enter(attemptAt.chapter, attemptAt.index);
+  else if (!room) solo();
+}
+
+/** Race one stage of the championship. */
+function enter(chapter: number, index: number) {
+  if (!stageOpen(stars, chapter, index)) return;
+  const { rules: by, twist } = setup(CHAPTERS[chapter], index);
+  const next = new HostGame(trackFor(by.map), [{ ...player }], changes(), by, twist);
+  void begin(next, { chapter, index, run: new StageRun(CHAPTERS[chapter].stages[index], next.race, next.me), stars: null });
+}
+
+/** The stage is over: keep the stars, once. */
+function settle(at: NonNullable<typeof attemptAt>) {
+  if (at.stars !== null) return at.stars;
+  at.stars = at.run.stars;
+  const list = stars[CHAPTERS[at.chapter].map];
+  if (at.stars > list[at.index]) {
+    list[at.index] = at.stars;
+    if (!practice) at.unsaved = !saveProgress(stars);
+  }
+  return at.stars;
 }
 let asked = false;
 
-/** On your own there is only one way to race: against everyone. */
-const solo = () => void begin(new HostGame(trackFor(rules.map), [{ ...player }], changes(), { ...rules, mode: 'coop' }));
+/** On your own: a race or a knockout, against the computers. */
+const solo = () => void begin(new HostGame(trackFor(rules.map), [{ ...player }], changes(), alone(rules)));
 
-/** Host only: go again in the other mode. */
+/** Host only: go again in the next mode along. */
 function swapMode() {
+  if (attemptAt) return restart();
   if (!(room instanceof HostRoom)) return;
-  Object.assign(rules, room.rules, { mode: otherMode(room.rules) });
+  Object.assign(rules, room.rules, { mode: modeAfter(room.rules.mode) });
   saveRules(rules);
   room.setRules({ ...rules });
   room.start();
 }
-const otherMode = (now: Rules) => (now.mode === 'coop' ? 'duel' : 'coop');
 
-const screens = new Screens(find('#screens'), player, rules, {
+const screens = new Screens(find('#screens'), player, rules, stars, {
   race: solo,
+  stage: enter,
+  chapter: (chapter) => void visit([player], { ...rules, mode: 'coop', map: CHAPTERS[chapter].map }),
   rules: (next) => {
     saveRules(next);
     if (room instanceof HostRoom) room.setRules(next);
     else if (!room && next.map !== map) void visit([player], { ...next, mode: 'coop' });
   },
   swap: swapMode,
-  host: () => void openRoom('Creating a room…', (events) => HostRoom.open(player, { ...rules }, events)),
+  host: () => void openRoom('Creating a room…', (events) => HostRoom.open(player, { ...rules, mode: rules.mode === 'trial' ? 'coop' : rules.mode }, events)),
   join: (code) => void joinRoom(code),
   change: (p) => {
     savePlayer(p);
     if (room) room.update({ ...p });
-    else void visit([player], { ...rules, mode: 'coop' });
+    else void visit([player], { ...rules, mode: 'coop', map });
   },
   start: () => room instanceof HostRoom && room.start(),
   rematch,
@@ -410,6 +521,7 @@ const settingsMenu: SettingsMenu = new SettingsMenu(find('#menu'), settings, dri
   reset: () => game?.respawn(),
   tuning: tunable ? togglePanel : null,
   quit: leave,
+  restart,
   onToggle: () => driver.touch.release(),
 });
 document.body.dataset.device = driver.device;
@@ -442,6 +554,7 @@ let shownQuality = settings.values.quality;
 settings.onChange(() => {
   document.body.classList.toggle('calm', settings.values.reduceFlashes);
   if (settings.values.quality === shownQuality) return;
+  warmed.clear();
   quality.choose((shownQuality = settings.values.quality));
   if (quality.automatic) void measure();
 });
@@ -475,12 +588,46 @@ function step(dt: number) {
     if (input.boost && !boostHeld && !boost.active && boost.stored < config.boost.minimum * 3) hud.say('Drift or jump to fill the meter');
   }
   boostHeld = !!input?.boost;
+  const from = game.race.events.length;
   game.step(dt, input);
+  if (attemptAt && attemptAt.stars === null) {
+    const { run } = attemptAt;
+    const before = run.met;
+    run.step(game.race.events.slice(from), dt);
+    if (!before && run.met && run.stage.goal.kind !== 'clean') {
+      hud.shout('Goal!', 1.2);
+      sound.finalLap();
+    }
+    // Kept the moment it is over, in case the page is closed on the results.
+    if (mine.finished) settle(attemptAt);
+  }
+  if (trialState) {
+    trialState.recorder.step(game.race.clock, mine);
+    if (mine.finished && !trialState.saved) {
+      trialState.saved = true;
+      const run = trialState.recorder.finish(mine);
+      if (!trialState.best || run.time < trialState.best.time) {
+        trialState.beat = trialState.best ? trialState.best.time - run.time : 0;
+        saveGhost(game.race.rules.map, run);
+      }
+    }
+  }
   if (document.hidden) game.takeEvents(); // nobody to show them to
   view?.step(time);
 }
 
-const HIT_TINT: Record<string, string> = { emp: palette.cyan, decoy: palette.cyan, mine: palette.coral, drone: palette.coral, disc: palette.coral };
+/** What a boss has just started doing differently. */
+const bossNews = { text: '', left: 0 };
+/** A trick on its way comes before everything; news of a new one waits for a quiet moment. Neither can be pushed aside by a pickup. */
+function bossWarning(race: Race, other: Warning | null): Warning | null {
+  if (race.boss?.state === 'tell') return { item: 'none', text: race.boss.tell, urgency: 1 };
+  // Someone in the air above you.
+  const above = race.stomps && race.clock > config.knockout.grace ? overhead(race.racers[game!.me], race.racers) : 0;
+  if (above > (other?.urgency ?? 0) - 0.2 && above > 0) return { item: 'none', text: 'Look out above! Swerve or brake', urgency: above };
+  return other ?? (bossNews.left > 0 ? { item: 'none', text: bossNews.text, urgency: 0.2 } : null);
+}
+
+const HIT_TINT: Record<string, string> = { emp: palette.cyan, decoy: palette.cyan, frost: '#88f4ff', surge: palette.gold, mine: palette.coral, drone: palette.coral, disc: palette.coral, scrap: palette.gold, fire: palette.coral };
 
 function announce(e: RaceEvent) {
   const { race, me } = game!;
@@ -488,6 +635,22 @@ function announce(e: RaceEvent) {
   if (e.type === 'go') hud.shout('Go!', 0.9);
   const heavy = e.type === 'hit' && (e.item === 'mine' || e.item === 'drone');
   if (heavy && !settings.values.reduceFlashes && (e.racer === me || (e.by === me && race.racers[e.racer].vehicle.current.position.distanceTo(race.racers[me].vehicle.current.position) < 45))) impact = config.hits.slowTime;
+  if (e.type === 'drop' && !attemptAt?.run.lost) hud.say(e.racer === me ? 'You were last' : `${race.racers[e.racer].name} is out`);
+  if (e.type === 'knock') {
+    if ((e.racer === me || e.by === me) && !settings.values.reduceFlashes) impact = config.hits.slowTime;
+    const [top, under] = [race.racers[e.by!].name, race.racers[e.racer].name];
+    if (e.by === me) {
+      hud.shout('Knockout!', 1.3);
+      hud.say(`You flattened ${under}`, 2.4);
+    } else if (e.racer === me) {
+      hud.shout('Flattened!', 2.4);
+      hud.say(race.knockout ? `${top} landed on you` : `${top} landed on you. Back in ${config.knockout.respawn}s`, 2.6);
+      hud.hit(palette.coral);
+    } else hud.say(`${top} flattened ${under}`);
+  }
+  if (e.type === 'dark') hud.say(`${race.racers[e.racer].name} cut the lights!`, 2);
+  if (e.type === 'snow') hud.say(`${race.racers[e.racer].name} stirred up a whiteout!`, 2);
+  if (e.type === 'phase' && race.boss) Object.assign(bossNews, { text: race.boss.news(e.n!), left: 4 });
   if (e.type === 'clash') {
     const what = ITEM_NAMES[e.item ?? 'mine'].toLowerCase();
     if (e.racer === me) hud.say(`Blocked a ${what}`);
@@ -497,14 +660,17 @@ function announce(e: RaceEvent) {
     if (e.by === me && e.type === 'hit') hud.say(`You hit ${race.racers[e.racer].name}`);
     return;
   }
-  if (e.type === 'lap') {
-    if (e.n === dimensions.laps) {
+  if (e.type === 'lap' && !race.knockout) {
+    if (e.n === race.laps) {
       hud.shout('Final lap', 1.4);
       sound.finalLap();
     } else hud.shout(`Lap ${e.n}`, 1.1);
   }
-  if (e.type === 'finish') hud.shout('Finish!', 2.4);
+  if (e.type === 'use' && e.item === 'surge') hud.shout('Tide surge!', 1.2);
+  if (e.type === 'finish') hud.shout(race.knockout ? 'Last one standing!' : trialState?.beat !== null && trialState?.beat !== undefined ? 'New record!' : 'Finish!', 2.4);
+  if (e.type === 'drop') hud.shout(attemptAt?.run.lost || 'Out!', 2.4);
   if (e.type === 'block') hud.say('Shield blocked it');
+  if (e.type === 'dodge') hud.say('Clean hop! Boost up');
   if (e.type === 'hit') {
     const by = e.by !== undefined && e.by !== me && e.by >= 0 ? race.racers[e.by].name : null;
     hud.hit(HIT_TINT[e.item ?? 'mine']);
@@ -529,15 +695,39 @@ function updateResults(dt: number) {
   sinceResults = 0;
   const waiting = room instanceof HostRoom && room.company > 0 && race.phase !== 'done';
   const guest = room instanceof GuestRoom;
-  const swap = room instanceof HostRoom && room.company > 0 ? `${MODES[otherMode(room.rules)].name} next` : '';
+  const swap = room instanceof HostRoom && room.company > 0 ? `${MODES[modeAfter(room.rules.mode)].name} next` : '';
+  if (attemptAt) {
+    const { chapter, index, run } = attemptAt;
+    const won = settle(attemptAt);
+    const boss = index === BOSS;
+    const { boss: who } = CHAPTERS[chapter];
+    const nextUp = CHAPTERS[chapter + 1];
+    return screens.setResults(race, me, {
+      title: won ? (boss ? `${who.title} is beaten!` : 'Stage cleared!') : 'Not this time',
+      stage: {
+        stars: won,
+        goal: won ? (boss ? `${who.prize}.` : run.text) : run.trouble,
+        note: won ? (boss ? (nextUp ? `${MAPS[nextUp.map].name} is open.` : 'That is every track there is so far.') : index === BOSS - 1 ? `${who.title} is waiting.` : '') : `Needed: ${run.text}`,
+      },
+      rematch: !won ? 'Try again' : !boss ? (index === BOSS - 1 ? 'Face the boss' : 'Next stage') : nextUp ? 'Next track' : 'Race again',
+      swap: won && !(boss && !nextUp) ? 'Race again' : '',
+      canRematch: true, leave: 'Stages', hint: attemptAt.unsaved ? 'This browser could not save your stars. They count until you close the page.' : '',
+    });
+  }
   const others = race.racers.filter((r) => r.player && r.id !== me && !r.finished);
+  const trialTitle = trialState && race.racers[me].finished
+    ? trialState.beat !== null ? (trialState.beat > 0 ? `New record! (-${trialState.beat.toFixed(2)} s)` : 'First ghost saved!') : `Finished in ${formatTime(race.racers[me].time)}`
+    : undefined;
+  const trialHint = trialState && trialState.best && trialState.beat === null
+    ? `Record to beat: ${formatTime(trialState.best.time)} (+${(race.racers[me].time - trialState.best.time).toFixed(2)} s)`
+    : '';
   screens.setResults(race, me, {
-    title: race.racers[me].finished ? undefined : 'Race over',
+    title: trialTitle ?? (race.racers[me].finished ? undefined : 'Race over'),
     swap,
     rematch: guest ? (asked ? 'Asked' : 'Ask for a rematch') : 'Rematch',
     canRematch: !waiting && !asked && !(room instanceof HostRoom && !room.canStart),
     leave: guest ? 'Leave room' : room ? 'Lobby' : 'Menu',
-    hint: others.length && race.phase !== 'done' ? (others.length > 1 ? `${others.length} players are still racing.` : `${others[0].name} is still racing.`) : note.text || (guest ? 'The host starts the next race.' : ''),
+    hint: trialHint || (others.length && race.phase !== 'done' ? (others.length > 1 ? `${others.length} players are still racing.` : `${others[0].name} is still racing.`) : note.text || (guest ? 'The host starts the next race.' : '')),
   });
 }
 
@@ -553,16 +743,18 @@ function render(alpha: number, frameDt: number, realDt: number) {
     for (const e of game.takeEvents()) {
       if (e.type === 'count' && screens.current === 'results') continue;
       view.handle(e);
-      sound.handle(e, me, view.chase.camera);
+      sound.handle(e, me, view.chase.camera, race.racers[me].driver);
       announce(e);
     }
     view.chase.behind = driver.lookingBack;
     const warning = race.racers[me].finished ? null : warningFor(race.racers[me], race.items.things, friends);
+    const shown = race.racers[me].finished ? null : bossWarning(race, warning);
     const m = track.main;
     indoors += (1 - openness(m, Math.round(race.racers[me].vehicle.s / m.step)) - indoors) * Math.min(1, dt * 4);
     if (paused()) sound.hush();
-    else sound.update(race, me, view.chase.camera, warning, indoors, dt);
-    hud.update(race, me, warning, dt);
+    else sound.update(race, me, view.chase.camera, race.stomps ? shown : warning, indoors, dt);
+    if (!warning) bossNews.left -= dt;
+    hud.update(race, me, shown, dt);
     updateResults(dt);
     if (game instanceof GuestGame && find('#trouble').hidden && game.silence > 1.2) hud.say('Waiting for the host…', 0.4);
   }
@@ -595,7 +787,11 @@ window.addEventListener('hashchange', () => opened && followLink());
 /** Time this device and settle on a quality level. */
 async function measure() {
   if (!quality.automatic || !view) return;
-  await quality.pick(matchMedia('(pointer: coarse)').matches ? 20 : 11, () => timeFrames(stage, scenery, view!, track));
+  await quality.pick(matchMedia('(pointer: coarse)').matches ? 20 : 13, async () => {
+    const ms = await timeFrames(stage, scenery, view!, track);
+    if (import.meta.env.DEV) console.info(`${quality.level.name}: ${ms.toFixed(1)} ms`);
+    return ms;
+  });
 }
 async function open() {
   park();
@@ -606,6 +802,7 @@ async function open() {
   progress(0.8);
   // The chosen level may use different shaders.
   await warmUp(stage, scenery, view!, track, 4, (share) => progress(0.8 + share * 0.2));
+  warmed.add(warmKey(map));
   await invitedTo();
   opened = true;
   if (startWaiting && room?.game) void begin(room.game);
@@ -625,5 +822,5 @@ if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
       render(1, dimensions.timestep, dimensions.timestep);
     }
   };
-  Object.assign(window, { rally: { get track() { return track; }, stage, get scenery() { return scenery; }, driver, settings, quality, sound, config, advance, get game() { return game; }, get room() { return room; }, get view() { return view; } } });
+  Object.assign(window, { rally: { get track() { return track; }, stage, get scenery() { return scenery; }, driver, settings, quality, sound, config, advance, get game() { return game; }, get room() { return room; }, get attempt() { return attemptAt; }, enter, get view() { return view; } } });
 }

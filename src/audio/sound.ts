@@ -10,13 +10,13 @@ import { Music } from './music';
 /** Loop volume and brightness of tyres on each surface. */
 const ROLL = {
   packed: { volume: 0.16, tone: 520 }, deep: { volume: 0.26, tone: 300 }, wet: { volume: 0.2, tone: 900 },
-  metal: { volume: 0.2, tone: 1700 }, water: { volume: 0.34, tone: 1200 }, asphalt: { volume: 0.13, tone: 1000 },
+  metal: { volume: 0.2, tone: 1700 }, water: { volume: 0.34, tone: 1200 }, flood: { volume: 0.4, tone: 1000 }, lava: { volume: 0.4, tone: 700 }, asphalt: { volume: 0.13, tone: 1000 }, ice: { volume: 0.14, tone: 1950 },
 };
 
 /** The first instant of a hit: a snap of noise at `snap` Hz, and for hard things a short ring at `ring` Hz. */
 const CRACK = {
   disc: { snap: 5200, ring: 2900 }, drone: { snap: 3800, ring: 1700 }, mine: { snap: 2300, ring: 0 },
-  emp: { snap: 6500, ring: 0 }, decoy: { snap: 4600, ring: 0 }, body: { snap: 3000, ring: 1250 }, wall: { snap: 2500, ring: 0 },
+  emp: { snap: 6500, ring: 0 }, decoy: { snap: 4600, ring: 0 }, frost: { snap: 5800, ring: 3400 }, surge: { snap: 4200, ring: 2400 }, body: { snap: 3000, ring: 1250 }, wall: { snap: 2500, ring: 0 },
 };
 /** Seconds the weight of a hit trails its crack, so both are heard. */
 const WEIGHT_LAG = 0.025;
@@ -199,16 +199,18 @@ export class Sound {
       to(m.filter.frequency, 380 + speed * 1500 + load * 500);
       const { x, z } = car.current.position;
       const at = this.place(x, z, camera);
-      to(m.gain.gain, (i === me ? 0.1 : 0.075 * at.near) * (0.45 + 0.35 * load + 0.35 * speed));
+      to(m.gain.gain, ((r.out && race.knockout) || r.knockLeft > 0 ? 0 : i === me ? 0.1 : 0.075 * at.near) * (0.45 + 0.35 * load + 0.35 * speed));
       to(m.pan.pan, i === me ? 0 : at.pan);
     });
     const speed = clamp(v.speed / config.engine.maxSpeed, 0, 1.4);
     const down = v.groundedWheels / 4;
     const surface = ROLL[v.surface];
-    to(this.roll.gain.gain, surface.volume * speed * down);
+    to(this.roll.gain.gain, surface.volume * speed * down * (1.25 + v.cornering * 0.6));
     to(this.roll.filter.frequency, surface.tone * (0.6 + speed * 0.7));
-    const slide = clamp((Math.abs(v.slipAngle) - 0.12) / 0.5, 0, 1) * down * clamp(speed * 2, 0, 1);
-    to(this.skid.gain.gain, slide * (v.surface === 'metal' ? 0.24 : 0.17));
+    const slide = Math.max(clamp((Math.abs(v.slipAngle) - 0.12) / 0.5, 0, 1), v.driftAmount * 0.4) * down * clamp(speed * 2, 0, 1);
+    // Tyres scrub in a hard turn, well before they slide.
+    const scrub = Math.max(0, v.cornering - 0.45) * (v.surface === 'asphalt' || v.surface === 'metal' ? 0.13 : 0.06);
+    to(this.skid.gain.gain, Math.max(slide * (v.surface === 'metal' ? 0.24 : 0.17), scrub));
     to(this.skid.filter.frequency, v.surface === 'metal' ? 3100 : 1500 + v.boost.level * 350);
     to(this.jet.gain.gain, v.boost.power * 0.42, 0.07);
     to(this.cave.gain, indoors * 0.55, 0.2);
@@ -223,7 +225,7 @@ export class Sound {
   /** Things the player's own buggy did since the last frame. */
   private noticeMoments(v: Vehicle) {
     const s = this.seen;
-    const wet = v.surface === 'water' && v.groundedWheels > 0;
+    const wet = (v.surface === 'water' || v.surface === 'flood' || v.surface === 'lava') && v.groundedWheels > 0;
     if (v.landings !== s.landings && v.landingSpeed > 2.5) {
       const hard = clamp(v.landingSpeed / 14, 0.2, 1);
       this.thump(130, 0.16, 0.5 * hard);
@@ -249,14 +251,17 @@ export class Sound {
     this.seen = { landings: v.landings, hops: v.hops, boosts: v.boosts, bumps: v.bumps, level: Math.floor(v.boost.stored), wet: false };
   }
 
-  handle(e: RaceEvent, me: number, camera: PerspectiveCamera) {
+  handle(e: RaceEvent, me: number, camera: PerspectiveCamera, driver = 0) {
     if (!this.ctx) return;
     const mine = e.racer === me;
     if (e.type === 'count') return this.tone(440, 0.16, 'square', 0.16);
     if (e.type === 'go') return [880, 1108, 1318].forEach((f) => this.tone(f, 0.5, 'square', 0.09));
     if (e.type === 'lap') return mine ? [0, 5, 9].forEach((n, i) => this.tone(587 * 2 ** (n / 12), 0.14, 'triangle', 0.22, i * 0.08)) : undefined;
     if (e.type === 'finish') {
-      if (mine) [0, 4, 7, 12, 7, 12, 16].forEach((n, i) => this.tone(523 * 2 ** (n / 12), 0.22, 'triangle', 0.24, i * 0.11));
+      if (mine) {
+        [0, 4, 7, 12, 7, 12, 16].forEach((n, i) => this.tone(523 * 2 ** (n / 12), 0.22, 'triangle', 0.24, i * 0.11));
+        this.bark(driver, 'cheer', 0.18, 0);
+      }
       return;
     }
     const { near, pan } = this.place(e.x, e.z, camera);
@@ -266,6 +271,15 @@ export class Sound {
       case 'pickup': if (mine) [0, 7, 12].forEach((n, i) => this.tone(740 * 2 ** (n / 12), 0.09, 'triangle', 0.2, i * 0.05)); break;
       case 'use':
         if (e.item === 'shield') this.sweep(300, 1200, 0.4, 'sine', 0.24 * v, pan);
+        if (e.item === 'surge') {
+          [0, 4, 7, 12, 16].forEach((n, i) => this.tone(523 * 2 ** (n / 12), 0.28, 'triangle', 0.22 * v, i * 0.045, pan));
+          this.sweep(240, 1320, 0.55, 'sawtooth', 0.16 * v, pan);
+          if (mine) this.bark(driver, 'hype', 0.18, pan);
+        }
+        if (e.item === 'frost') {
+          this.sweep(960, 420, 0.22, 'triangle', 0.26 * v, pan);
+          this.hiss(4800, 0.26, 0.22 * v, pan);
+        }
         if (e.item === 'emp') this.sweep(90, 700, 0.7, 'sawtooth', 0.2 * v, pan);
         if (e.item === 'decoy') [0, 3, 0, 6].forEach((n, i) => this.tone(900 * 2 ** (n / 12), 0.05, 'square', 0.1 * v, i * 0.05, pan));
         if (e.item === 'mine') this.sweep(500, 180, 0.2, 'sine', 0.3 * v, pan);
@@ -277,23 +291,66 @@ export class Sound {
         break;
       case 'pulse': this.sweep(1400, 60, 0.6, 'sawtooth', 0.32 * v, pan); this.hiss(3000, 0.5, 0.3 * v, pan); break;
       case 'bounce': this.sweep(320, 200, 0.1, 'sine', 0.22 * v, pan); break;
+      case 'knock': {
+        // Metal folding under a heavy thump, loud for the two it happened to, and a rising ring for whoever did it.
+        const loud = mine || e.by === me ? 1 : v;
+        this.crack('body', loud, pan);
+        this.thump(58, 0.5, loud, pan);
+        this.hiss(1300, 0.35, 0.5 * loud, pan, WEIGHT_LAG);
+        this.sweep(mine ? 420 : 760, 60, mine ? 0.9 : 0.45, 'sawtooth', 0.2 * loud, pan, WEIGHT_LAG);
+        if (e.by === me) {
+          [0, 4, 7, 12].forEach((n, i) => this.tone(587 * 2 ** (n / 12), 0.16, 'triangle', 0.24, 0.08 + i * 0.06));
+          this.bark(driver, 'cheer', 0.16, 0);
+        } else if (mine) this.bark(driver, 'ouch', 0.18, 0);
+        break;
+      }
+      case 'drop': this.sweep(520, 70, 0.7, 'sawtooth', 0.26 * Math.max(v, 0.5), pan); break;
+      case 'dark': this.thump(60, 0.6, 0.9, 0); this.sweep(900, 40, 1.1, 'sawtooth', 0.16, 0); break;
+      case 'snow': this.hiss(2400, 1.4, 0.42, 0); this.sweep(620, 180, 1.2, 'sine', 0.14, 0); break;
+      case 'dodge':
+        if (!mine) break;
+        this.hiss(5200, 0.22, 0.22, pan);
+        [0, 5, 12].forEach((n, i) => this.tone(660 * 2 ** (n / 12), 0.12, 'triangle', 0.2, i * 0.045, pan));
+        this.bark(driver, 'hype', 0.14, pan);
+        break;
+      // The same two notes before every trick, wherever the boss is.
+      case 'tell': [0, 1].forEach((i) => this.tone(i ? 392 : 523, 0.2, 'square', 0.1, i * 0.22)); break;
+      case 'phase': this.thump(80, 0.5, 0.7, 0); this.sweep(180, 520, 0.7, 'sawtooth', 0.12, 0); break;
       case 'dive': this.sweep(1500, 420, 0.75, 'square', 0.13 * (mine ? 1 : v), pan); break;
       case 'blast':
+        if (e.item === 'frost') {
+          this.crack('frost', 0.85 * v, pan);
+          this.hiss(4200, 0.55, 0.55 * v, pan, WEIGHT_LAG);
+          [0, 7, 14].forEach((n, i) => this.tone(1180 * 2 ** (n / 12), 0.12, 'sine', 0.14 * v, i * 0.03, pan));
+          break;
+        }
         this.crack(e.item === 'drone' ? 'drone' : 'mine', 0.7 * v, pan);
         this.thump(90, 0.4, 0.95 * v, pan, WEIGHT_LAG);
         this.hiss(700, 0.55, 0.6 * v, pan, WEIGHT_LAG);
         break;
       case 'hit':
-        if (e.item && e.item !== 'none' && e.item !== 'shield') this.crack(e.item, 0.7 * v, pan);
+        if (e.item && e.item !== 'none' && e.item !== 'shield') this.crack(e.item === 'scrap' || e.item === 'fire' ? 'body' : e.item, 0.7 * v, pan);
         this.sweep(700, 110, 0.5, 'sawtooth', 0.22 * v, pan, WEIGHT_LAG);
         if (e.item !== 'emp') {
           this.thump(70, 0.35, 0.8 * v, pan, WEIGHT_LAG);
           this.hiss(1900, 0.3, 0.4 * v, pan, WEIGHT_LAG);
         }
+        if (mine) this.bark(driver, 'ouch', 0.16, 0);
+        else if (e.by === me) this.bark(driver, 'hype', 0.14, 0);
         break;
       case 'clash': this.thump(240, 0.2, 0.5 * v, pan); [0, 7, 12].forEach((n, i) => this.tone(980 * 2 ** (n / 12), 0.16, 'triangle', 0.17 * v, i * 0.04, pan)); break;
       case 'block': [0, 7].forEach((n) => this.tone(1200 * 2 ** (n / 12), 0.3, 'sine', 0.2 * v, 0, pan)); break;
       case 'pop': this.sweep(1200, 300, 0.22, 'square', 0.1 * v, pan); break;
+      case 'smash': {
+        const size = e.size ?? 0;
+        if (!size) this.sweep(520, 900, 0.14, 'triangle', 0.1 * v, pan); // someone jumping clear
+        else {
+          this.crack('body', (0.18 + size) * v, pan);
+          this.hiss(2600 - size * 5000, 0.14 + size, (0.2 + size) * v, pan);
+          this.thump(230 - size * 400, 0.12 + size * 0.4, (0.2 + size * 1.6) * v, pan, WEIGHT_LAG);
+        }
+        break;
+      }
       case 'bump': {
         const force = e.n ?? 5;
         const hard = clamp(force / 14, 0.15, 0.6) * v;
@@ -307,6 +364,21 @@ export class Sound {
 
   click() {
     this.tone(620, 0.05, 'triangle', 0.16);
+  }
+
+  /** Stylized character vocal chirp unique to each driver's pitch. */
+  private bark(driver: number, mood: 'cheer' | 'hype' | 'ouch', volume: number, pan = 0) {
+    if (!this.ctx) return;
+    const base = [340, 440, 560, 490, 260, 420, 310, 285][driver % 8];
+    const wave: OscillatorType = driver === 2 ? 'square' : 'triangle';
+    if (mood === 'cheer') {
+      this.sweep(base, base * 1.48, 0.11, wave, volume, pan, 0.02);
+      this.sweep(base * 1.25, base * 1.85, 0.16, wave, volume, pan, 0.14);
+    } else if (mood === 'hype') {
+      this.sweep(base * 0.95, base * 1.55, 0.13, wave, volume, pan, 0.01);
+    } else {
+      this.sweep(base * 1.2, base * 0.62, 0.18, wave, volume, pan, 0.02);
+    }
   }
 
   private place(x: number, z: number, camera: PerspectiveCamera) {

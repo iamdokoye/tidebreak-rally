@@ -3,8 +3,8 @@ import { dimensions } from '../config';
 import { angleDelta, lerp } from '../core/math';
 import { noInput, type DriveInput } from '../input/types';
 import type { Thing } from '../race/items';
-import { fillGrid, Race, type Entrant, type RaceEvent } from '../race/race';
-import { cleanRules, defaultRules, type Rules } from '../race/rules';
+import { fillGrid, Race, stageGrid, type Entrant, type RaceEvent } from '../race/race';
+import { cleanRules, defaultRules, type Rules, type Twist } from '../race/rules';
 import type { Vehicle } from '../physics/vehicle';
 import type { Track } from '../track/track';
 import { applyMeta, packInput, packMeta, packThing, unpackInput, unpackThing, type Link, type Message, type Player } from './protocol';
@@ -48,9 +48,9 @@ export class HostGame implements Game {
   private outbox: RaceEvent[] = [];
   private steps = 0;
 
-  constructor(track: Track, private players: Player[], private tuning: unknown = {}, readonly rules: Rules = defaultRules()) {
-    this.entrants = fillGrid(players.map(entrant), this.seed, rules);
-    this.race = new Race(track, this.entrants, this.seed, rules);
+  constructor(track: Track, private players: Player[], private tuning: unknown = {}, readonly rules: Rules = defaultRules(), twist?: Twist) {
+    this.entrants = twist ? stageGrid(entrant(players[0]), this.seed, rules, twist) : fillGrid(players.map(entrant), this.seed, rules);
+    this.race = new Race(track, this.entrants, this.seed, rules, twist);
     this.me = this.race.racers.findIndex((r) => r.player === players[0].id);
   }
 
@@ -65,6 +65,8 @@ export class HostGame implements Game {
     const racer = this.race.racers.findIndex((r) => r.player === id);
     this.guests.set(id, { id, racer, link, queue: new Map(), ack: 0, flowing: false, loaded: false, late: 0, credit: 20 });
     link.send({ t: 'start', seed: this.seed, entrants: this.entrants, rules: this.rules, you: id, tuning: this.tuning });
+    const down = this.race.breakage.down();
+    if (down.length) link.send({ t: 'events', list: down.map(({ k, by, at }) => this.race.smashed(k, by, at)) });
   }
 
   disconnect(id: string) {
@@ -182,7 +184,7 @@ export class GuestGame implements Game {
   silence = 0;
   corrections = 0;
   private seq = 0;
-  private pending: { seq: number; input: DriveInput; sent: number; x: number; y: number; z: number; stored: number }[] = [];
+  private pending: { seq: number; input: DriveInput; sent: number; clock: number; x: number; y: number; z: number; stored: number }[] = [];
   private unsent: number[][] = [];
   private recent: number[][] = [];
   private snapshots: Snapshot[] = [];
@@ -210,7 +212,7 @@ export class GuestGame implements Game {
   }
 
   receive(m: Message) {
-    if (m.t === 'events' && Array.isArray(m.list)) this.race.events.push(...m.list.filter((e) => e.type !== 'count' && e.type !== 'go'));
+    if (m.t === 'events' && Array.isArray(m.list)) this.race.events.push(...m.list.filter((e) => e.type !== 'count' && e.type !== 'go' && (e.type !== 'smash' || this.race.breakage.learn(e.n!, e.racer, e.at!))));
     if (m.t !== 'snap' || m.cars.length !== this.race.racers.length) return;
     this.silence = 0;
     if (m.n <= this.newest) return;
@@ -242,11 +244,15 @@ export class GuestGame implements Game {
     if (same && vehicle.stun === state[25] && Math.abs(guess.stored - state[23]) < 0.03) return;
     const before = vehicle.current.position.clone();
     vehicle.load(state);
+    const { track, breakage, clock } = this.race;
+    if (guess) breakage.rewind(this.me, guess.clock);
     for (const p of this.pending) {
+      track.clock = p.clock;
       vehicle.step(p.input, dimensions.timestep);
       ({ x: p.x, y: p.y, z: p.z } = vehicle.current.position);
       p.stored = vehicle.boost.stored;
     }
+    track.clock = clock;
     // Keep drawing it where it was and let the difference melt away.
     vehicle.drawOffset.add(before.sub(vehicle.current.position));
     if (vehicle.drawOffset.length() > 7) vehicle.drawOffset.set(0, 0, 0);
@@ -287,7 +293,7 @@ export class GuestGame implements Game {
       vehicle.step(used, dt);
       vehicle.drawOffset.multiplyScalar(Math.exp(-9 * dt));
       const { x, y, z } = vehicle.current.position;
-      this.pending.push({ seq: this.seq, input: used, sent: this.time, x, y, z, stored: vehicle.boost.stored });
+      this.pending.push({ seq: this.seq, input: used, sent: this.time, clock: race.clock, x, y, z, stored: vehicle.boost.stored });
       if (this.pending.length > 90) this.pending.shift();
     }
     this.carryOn(dt);

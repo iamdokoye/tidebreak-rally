@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { collideVehicles, Vehicle } from '../src/physics/vehicle';
 import { fillGrid } from '../src/race/race';
 import { BUGGIES, CLASSES } from '../src/race/roster';
-import { buggyParts } from '../src/render/buggyModels';
+import { carParts } from '../src/render/cars';
 import { DT, flat, input, run } from './driver';
 // @ts-expect-error plain JavaScript, deployed on its own
 import relay from '../relay/worker.js';
@@ -14,9 +14,11 @@ describe('the eight cars', () => {
     expect(BUGGIES).toHaveLength(8);
     for (const kind of Object.keys(CLASSES)) expect(BUGGIES.filter((b) => b.kind === kind)).toHaveLength(2);
     const sizes = BUGGIES.map((b) => {
-      const near = buggyParts(b.id, '#fff').body.attributes.position.count;
-      expect(buggyParts(b.id, '#fff', false).body.attributes.position.count).toBeLessThan(near * 0.6);
-      return near;
+      const [near, far] = carParts(b.id).map((p) => p.body);
+      expect(near.index!.count).toBeLessThan(200000);
+      expect(far.index!.count).toBeLessThan(near.index!.count * 0.4);
+      for (const { array } of [near.attributes.position, near.attributes.normal, far.attributes.position]) expect(array.every(Number.isFinite)).toBe(true);
+      return near.index!.count;
     });
     expect(new Set(sizes).size).toBe(8);
   });
@@ -26,6 +28,76 @@ describe('the eight cars', () => {
       const grid = fillGrid([{ name: 'Me', buggy, driver: 0, player: 'me' }], 5);
       expect(new Set(grid.map((g) => g.buggy)).size).toBe(8);
     }
+  });
+
+  it('each class gives something up for what it is good at', () => {
+    const of = (kind: string) => BUGGIES.filter((b) => b.kind === kind);
+    const [plain] = of('balanced');
+    for (const { stats, bars } of of('drift')) {
+      expect(Math.max(stats.speed, stats.accel)).toBeGreaterThan(1.04);
+      expect(bars.grip).toBeLessThan(plain.bars.grip);
+      expect(bars.drift).toBeGreaterThan(plain.bars.drift);
+    }
+    for (const { stats, bars } of of('heavy')) {
+      expect(stats.speed).toBeLessThan(plain.stats.speed);
+      expect(stats.accel).toBeLessThan(plain.stats.accel);
+      expect(bars.grip).toBeGreaterThan(plain.bars.grip);
+      expect(bars.drift).toBeLessThan(plain.bars.drift);
+      expect(stats.rough).toBeGreaterThan(0.5);
+    }
+    for (const { stats, bars } of of('boost')) {
+      expect(stats.speed).toBeLessThan(plain.stats.speed);
+      expect(bars.boost).toBeGreaterThan(plain.bars.boost);
+    }
+    // Held in the same turn, a heavy car goes where it points and a drift car slips.
+    const slip = (id: string) => {
+      const car = make(id);
+      run(car, 3, input({ throttle: 1 }));
+      run(car, 1, input({ throttle: 1, steer: 1 }));
+      return Math.abs(car.slipAngle);
+    };
+    expect(slip('skate')).toBeGreaterThan(slip('skipper') * 1.3);
+    expect(slip('boulder')).toBeLessThan(slip('skipper'));
+  });
+
+  it('feel different to drive: speed, pull, bends and slides', () => {
+    const spread = (measure: (car: Vehicle) => number) => {
+      const all = BUGGIES.map((b) => measure(make(b.id)));
+      return Math.max(...all) / Math.min(...all);
+    };
+    const cruise = (car: Vehicle) => run(car, 8, input({ throttle: 1 }));
+    expect(spread((car) => (cruise(car), car.speed))).toBeGreaterThan(1.08);
+    expect(spread((car) => (run(car, 1, input({ throttle: 1 })), car.speed))).toBeGreaterThan(1.4);
+    // Metres of road needed to come round, on the wheel alone and in a drift.
+    const circle = (drift: boolean) => (car: Vehicle) => {
+      cruise(car);
+      run(car, 1, input({ throttle: 1, steer: 1, drift }));
+      const from = car.velocity.clone();
+      let road = 0;
+      run(car, 0.5, input({ throttle: 1, steer: 1, drift }), () => (road += car.speed * DT));
+      return road / from.angleTo(car.velocity);
+    };
+    expect(spread(circle(false))).toBeGreaterThan(1.3);
+    expect(spread(circle(true))).toBeGreaterThan(1.3);
+  });
+
+  it('have a boost flame at every exhaust hole, on the back of the car and in pairs', () => {
+    for (const { id } of BUGGIES) {
+      const [near, far] = carParts(id);
+      expect(near.exhausts.length).toBeGreaterThan(1);
+      expect(far.exhausts).toEqual(near.exhausts);
+      expect(near.exhausts.reduce((sum, e) => sum + e.at.x, 0)).toBeCloseTo(0);
+      // The glowing throat sits right in the hole.
+      const glow = near.glow.attributes.position;
+      for (const { at, way, r } of near.exhausts) {
+        expect(way.z).toBeGreaterThan(0.9);
+        let nearest = Infinity;
+        for (let i = 0; i < glow.count; i++) nearest = Math.min(nearest, Math.hypot(glow.getX(i) - at.x, glow.getY(i) - at.y, glow.getZ(i) - at.z));
+        expect(nearest).toBeLessThan(r);
+      }
+    }
+    // The tow truck's tall stacks and all four of the roadster's pipes count too.
+    expect(['ram', 'skate'].map((id) => carParts(id)[0].exhausts.length)).toEqual([4, 4]);
   });
 
   it('drift cars fill the tank faster', () => {

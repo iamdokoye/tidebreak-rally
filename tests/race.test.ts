@@ -3,27 +3,140 @@ import { config, dimensions } from '../src/config';
 import { noInput } from '../src/input/types';
 import { STUN } from '../src/physics/vehicle';
 import { AiDriver } from '../src/race/ai';
-import { DRONE, warningFor, type Item } from '../src/race/items';
-import { fillGrid, Race } from '../src/race/race';
+import { bestShot, WORTH } from '../src/race/aiItems';
+import { DRONE, targetOf, warningFor, type Item } from '../src/race/items';
+import { fillGrid, keepCars, Race, seatOf, type Entrant } from '../src/race/race';
+import { defaultRules } from '../src/race/rules';
 import { trackFor } from '../src/track/maps';
 import { DT, input } from './driver';
 
 const track = trackFor('coral');
 const newRace = (seed = 3) => new Race(track, fillGrid([{ name: 'Me', buggy: 0, driver: 0, player: 'me' }], seed), seed);
 
+describe('the grid behind the lobby', () => {
+  const human = (player: string, buggy: number): Entrant => ({ name: player, buggy, driver: 0, player });
+  const cars = (grid: Entrant[]) => grid.map((e) => e.buggy);
+
+  it('changes only the seats it must when someone joins or picks another car', () => {
+    const alone = fillGrid([human('host', 0)], 7);
+    const joined = keepCars(alone, fillGrid([human('host', 0), human('guest', alone[2].buggy)], 7));
+    // The guest takes the computer's place next to the host, and the computer with the same car gets the spare one.
+    const changed = (a: Entrant[], b: Entrant[]) => cars(b).flatMap((buggy, i) => (buggy === cars(a)[i] ? [] : [i]));
+    expect(joined.map((e) => e.player).slice(-2)).toEqual(['guest', 'host']);
+    expect(changed(alone, joined)).toEqual([2, 6]);
+    expect(new Set(cars(joined)).size).toBe(8);
+    const swapped = keepCars(joined, fillGrid([human('host', 0), human('guest', joined[4].buggy)], 7));
+    expect(changed(joined, swapped)).toEqual([4, 6]);
+    expect(new Set(cars(swapped)).size).toBe(8);
+    [0, 1].forEach((k) => expect(swapped[seatOf(k, 2, defaultRules())].player).toBe(['host', 'guest'][k]));
+  });
+});
+
 describe('Coral Run', () => {
-  it('has its sections in order and about 75 seconds of road', () => {
+  it('has its sections in order and about 85 seconds of road', () => {
     const order = track.main.section.filter((s, i, all) => s !== all[i - 1]);
-    expect(order).toEqual(['beach', 'grove', 'tunnel', 'boardwalk', 'jump', 'landing', 'cave', 'climb', 'dunes', 'beach']);
-    expect(track.shortcuts).toHaveLength(2);
+    expect(order).toEqual(['beach', 'village', 'grove', 'tunnel', 'boardwalk', 'jump', 'landing', 'cave', 'gorge', 'climb', 'summit', 'bridge', 'descent', 'beach']);
+    expect(track.shortcuts).toHaveLength(3);
     expect(Math.max(...track.main.half) / Math.min(...track.main.half)).toBeGreaterThan(1.5);
     expect(Math.max(...track.main.bank)).toBeGreaterThan(0.05);
-    expect(Math.max(...track.main.y) - Math.min(...track.main.y)).toBeGreaterThan(18);
+    expect(Math.max(...track.main.y) - Math.min(...track.main.y)).toBeGreaterThan(25);
+  });
+
+  it('passes over itself, and keeps cars on the level they are on', () => {
+    const m = track.main;
+    const upper = m.section.indexOf('bridge');
+    let over = -1;
+    let under = -1;
+    for (let i = upper; m.section[i] === 'bridge'; i++) {
+      for (let j = 0; j < m.count; j++) if (m.section[j] === 'gorge' && Math.hypot(m.x[i] - m.x[j], m.z[i] - m.z[j]) < 2) [over, under] = [i, j];
+    }
+    expect(over).toBeGreaterThan(0);
+    expect(m.y[over] - m.y[under]).toBeGreaterThan(8);
+    for (const i of [over, under]) {
+      expect(Math.abs(track.locate(m.x[i], m.y[i] + 0.5, m.z[i]).s - i * m.step)).toBeLessThan(4);
+      expect(Math.abs(track.heightAt(m.x[i], m.z[i], m.y[i] + 0.5) - m.y[i])).toBeLessThan(0.3);
+    }
+  });
+
+  it('covers the creek with the tide and uncovers it again, and nothing else', () => {
+    const { ribbon } = track.shortcuts[0];
+    const mid = ribbon.count >> 1;
+    const out = { height: 0, normal: { set: () => ({ normalize: () => {} }) } as never, surface: 'packed' as const };
+    const seen = new Set<string>();
+    for (let t = 0; t < 64; t += 2) {
+      track.clock = t;
+      seen.add(track.ground(ribbon.x[mid], ribbon.y[mid] + 0.5, ribbon.z[mid], out).surface);
+      expect(track.ground(track.main.x[100], track.main.y[100] + 0.5, track.main.z[100], out).surface).toBe('packed');
+    }
+    expect([...seen].sort()).toEqual(['flood', 'wet']);
+  });
+
+  it('stops a car at a cliff from the road', () => {
+    const m = track.main;
+    const i = m.section.indexOf('climb') + 40;
+    const pushed: number[] = [];
+    const v = m.half[i] + 0.2;
+    track.collide(m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v, 0.95, m.y[i] + 0.3, (nx, nz) => pushed.push(nx * -m.dz[i] + nz * m.dx[i]));
+    expect(pushed.some((p) => p < -0.9)).toBe(true);
   });
 
 });
 
-describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')]])('%s', (_, track) => {
+describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')], ['Emberfall', trackFor('ember')]])('%s', (_, track) => {
+  it('lets a car drive through small things, for a little speed each, and stands them up again', () => {
+    const tried = new Set<string>();
+    for (const [k, b] of track.breakables.entries()) {
+      if (tried.has(b.kind) || b.kind.startsWith('fan')) continue;
+      const race = new Race(track, fillGrid([{ name: 'Me', buggy: 0, driver: 0, player: 'me' }], 3), 3);
+      const { vehicle, id } = race.racers.find((r) => r.player)!;
+      race.clock = 10;
+      let at = b.place as { x: number; y: number; z: number };
+      track.breakablesNear(at.x, at.z, (n, x, y, z) => n === k && (at = { x, y, z }));
+      vehicle.reset({ ...at, heading: 0 });
+      vehicle.current.position.set(at.x, at.y + 0.8, at.z);
+      vehicle.velocity.set(0, 0, -40);
+      race.events = [];
+      race.breakage.touch(vehicle, id);
+      const mine = race.events.filter((e) => e.type === 'smash' && e.n === k);
+      expect(mine, b.kind).toHaveLength(1);
+      expect(vehicle.velocity.z, b.kind).toBeLessThan(-20);
+      expect(vehicle.velocity.z, b.kind).toBeGreaterThan(-40);
+      const after = vehicle.velocity.z;
+      race.breakage.touch(vehicle, id);
+      expect(vehicle.velocity.z).toBe(after); // only once
+      expect(race.breakage.since(k)).toBe(0);
+      race.clock = 40;
+      expect(race.breakage.since(k)).toBe(-1);
+      tried.add(b.kind);
+    }
+    expect([...tried]).toEqual(expect.arrayContaining(['palm', 'crate', 'barrel'].filter((n) => track.layout.id === 'coral' || n !== 'barrel')));
+  });
+
+  it('keeps driving after snapping a palm at full speed, and still stops at a big one', () => {
+    const drive = (x: number, y: number, z: number) => {
+      // From every side, since something else may stand in the way on some of them. How many get through?
+      let through = 0;
+      for (let a = 0; a < 6.28; a += 0.4) {
+        const race = new Race(track, fillGrid([{ name: 'Me', buggy: 0, driver: 0, player: 'me' }], 3), 3);
+        const { vehicle } = race.racers.find((r) => r.player)!;
+        race.clock = 10;
+        const [dx, dz] = [-Math.sin(a), -Math.cos(a)];
+        vehicle.reset({ x: x - dx * 6, y: track.heightAt(x - dx * 6, z - dz * 6, y + 2), z: z - dz * 6, heading: a });
+        vehicle.velocity.set(dx * 35, 0, dz * 35);
+        for (let i = 0; i < 24; i++) vehicle.step(input({ throttle: 1 }), DT);
+        const past = (vehicle.current.position.x - x) * dx + (vehicle.current.position.z - z) * dz;
+        const aside = (vehicle.current.position.x - x) * -dz + (vehicle.current.position.z - z) * dx;
+        if (past > 3 && Math.abs(aside) < 1 && vehicle.velocity.x * dx + vehicle.velocity.z * dz > 20) through++;
+      }
+      return through / 16;
+    };
+    // Several of each, as some stand close to walls.
+    const young = new Set(track.breakables.filter((b) => b.kind === 'palm').map((b) => b.place));
+    const best = (palms: typeof track.palms) => Math.max(...palms.slice(0, 8).map((p) => drive(p.x, p.y, p.z)));
+    expect(best(track.palms.filter((p) => young.has(p)))).toBeGreaterThan(0);
+    expect(best(track.palms.filter((p) => !young.has(p)))).toBe(0);
+  });
+
   it('is level with its own road everywhere, and never pokes land through it', () => {
     const out = { height: 0, normal: { set: () => ({ normalize: () => {} }) } as never, surface: 'packed' as const };
     for (let s = 0; s < track.length; s += 3) {
@@ -37,7 +150,7 @@ describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')]])('%s', (
     }
   });
 
-  it('makes both shortcuts shorter than the road they skip', () => {
+  it('makes every shortcut shorter than the road they skip', () => {
     for (const cut of track.shortcuts) expect(cut.ribbon.length).toBeLessThan((cut.toS - cut.fromS) * 0.85);
   });
 
@@ -296,6 +409,75 @@ describe('items', () => {
     expect(top).toBeGreaterThan(1);
     expect(vehicle.stun).toBe(STUN.none);
     expect(vehicle.current.position.y).toBeLessThan(start + 1);
+  });
+
+  it('pays for a hop over an attack, once, and never for one that is hit or too late', () => {
+    /** Racer 0 hops when a disc from behind is `lead` seconds away. */
+    const hopAt = (lead: number) => {
+      duel(25);
+      give(1, 'disc');
+      let hopped = false;
+      const events = play(1.6, (i, t) => {
+        const d = race.items.things[0];
+        const p = race.racers[0].vehicle.current.position;
+        const hop = i === 0 && !hopped && !!d && Math.hypot(d.x - p.x, d.z - p.z) / Math.hypot(d.vx, d.vz) < lead;
+        hopped ||= hop;
+        return { item: i === 1 && t === 0, hop };
+      });
+      expect(hopped).toBe(true);
+      const count = (type: string) => events.filter((e) => e.type === type && e.racer === 0).length;
+      return { hits: count('hit'), dodges: count('dodge'), fuel: race.racers[0].vehicle.boost.stored };
+    };
+    const clean = hopAt(0.25);
+    expect(clean).toMatchObject({ hits: 0, dodges: 1 });
+    expect(clean.fuel).toBeGreaterThan(config.hop.reward * 0.9);
+    expect(hopAt(0.07)).toMatchObject({ hits: 1, dodges: 0 });
+  });
+
+  it('pays nothing for hopping with nothing to dodge, or over a friend', () => {
+    expect(play(1.5, (_, t) => ({ hop: t === 0 })).some((e) => e.type === 'dodge')).toBe(false);
+    race = new Race(track, fillGrid([{ name: 'A', buggy: 0, driver: 0, player: 'p6' }, { name: 'B', buggy: 1, driver: 1, player: 'p7' }], 3), 3);
+    race.phase = 'racing';
+    race.clock = 1;
+    race.racers.forEach((r, i) => r.vehicle.reset(track.poseAt(i === 7 ? 60 : i === 6 ? 74 : 900 + i * 12)));
+    give(7, 'emp');
+    const events = [];
+    let hopped = false;
+    for (let t = 0; t < 1.6; t += DT) {
+      const hop: boolean = !hopped && race.items.things[0]?.state === 1 && race.items.things[0].reach > 5;
+      hopped ||= hop;
+      race.step(DT, new Map([[race.racers[7].player!, input({ item: t === 0 })], [race.racers[6].player!, input({ hop })]]));
+      events.push(...race.events.splice(0));
+    }
+    expect(hopped).toBe(true);
+    expect(events.some((e) => e.type === 'dodge' && e.racer === 6)).toBe(false);
+  });
+
+  it('marks the car an item then really goes for', () => {
+    for (const [item, from, to, dir] of [['disc', 1, 0, 1], ['drone', 1, 0, 1], ['drone', 0, 1, -1]] as const) {
+      duel(25);
+      give(from, item);
+      const marked = targetOf(race.racers[from], item, dir, race.racers);
+      expect(marked?.id).toBe(to);
+      const events = play(4, (i, t) => ({ item: i === from && t === 0, back: dir < 0 }));
+      expect(events.find((e) => e.type === 'hit'), item).toMatchObject({ racer: to, by: from });
+    }
+    duel(25);
+    race.racers[0].finished = true;
+    expect(targetOf(race.racers[1], 'disc', 1, race.racers)).toBeNull();
+    expect(targetOf(race.racers[1], 'mine', 1, race.racers)).toBeNull();
+  });
+
+  it('computers pick the better shot, and careful ones wait out a shield', () => {
+    const nobody = () => false;
+    const [front, back] = race.racers;
+    back.items = ['decoy', 'disc'];
+    expect(bestShot(back, race.racers, nobody, 1)).toMatchObject({ index: 1, way: 1 });
+    front.shield = 5;
+    expect(bestShot(back, race.racers, nobody, 1)?.score ?? 0).toBeLessThan(WORTH);
+    expect(bestShot(back, race.racers, nobody, 0)!.score).toBeGreaterThan(WORTH);
+    back.items = [];
+    expect(bestShot(back, race.racers, nobody, 1)).toBeNull();
   });
 
   it('boost pads push without spending the meter', () => {

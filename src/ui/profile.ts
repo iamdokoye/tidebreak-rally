@@ -1,3 +1,4 @@
+import { cleanProgress, mergeProgress, openSave, packSave, type Progress } from '../championship/progress';
 import { cleanPlayer, type Player } from '../net/protocol';
 import { cleanRules, type Rules } from '../race/rules';
 
@@ -46,5 +47,33 @@ export function saveRules(rules: Rules) {
     localStorage.setItem(RULES, JSON.stringify(rules));
   } catch {
     // Still applies for this visit.
+  }
+}
+
+const CHAMPIONSHIP = 'tidebreak.championship';
+const BACKUP = `${CHAMPIONSHIP}.backup`;
+const stored = () => openSave([CHAMPIONSHIP, BACKUP].map((key) => localStorage.getItem(key)));
+
+/** Stars won so far, kept on this device. */
+export const loadProgress = (): Progress => {
+  try {
+    return stored().progress;
+  } catch {
+    return cleanProgress(null);
+  }
+};
+/** Takes in anything won in another tab first. Returns whether it was really kept. */
+export function saveProgress(progress: Progress): boolean {
+  try {
+    const { progress: before, locked } = stored();
+    if (locked) return false;
+    Object.assign(progress, mergeProgress(before, progress));
+    const text = packSave(progress);
+    // The last good save stays whole while the new one is written.
+    if (Object.values(before).some((list) => list.some((n) => n > 0))) localStorage.setItem(BACKUP, packSave(before));
+    localStorage.setItem(CHAMPIONSHIP, text);
+    return localStorage.getItem(CHAMPIONSHIP) === text;
+  } catch {
+    return false; // still counts for this visit
   }
 }

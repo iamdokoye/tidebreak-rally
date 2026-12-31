@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { config } from '../config';
-import { angleDelta, clamp, damp, Spring } from '../core/math';
+import { angleDelta, clamp, damp, lerp, Spring } from '../core/math';
 import type { Vehicle } from '../physics/vehicle';
 import { Shake } from '../effects/screen';
 import type { Track } from '../track/track';
@@ -28,13 +28,20 @@ export class ChaseCamera {
 
   constructor(
     private vehicle: Vehicle,
-    private view: { position: Vector3; rotation: Quaternion },
+    /** What it follows. */
+    public view: { position: Vector3; rotation: Quaternion },
     private track: Track,
   ) {}
 
   resize(width: number, height: number) {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Watch another car. */
+  follow(vehicle: Vehicle, view: ChaseCamera['view']) {
+    [this.vehicle, this.view] = [vehicle, view];
+    this.snap();
   }
 
   /** Cut straight to the right place, after a respawn. */
@@ -73,7 +80,8 @@ export class ChaseCamera {
     this.keepClear(position, p, dt);
 
     // Turn the gaze into the corner, further than the camera itself has swung.
-    const turning = clamp(this.vehicle.angular.y, -1.6, 1.6) * speed;
+    // In a drift it follows the road being taken, not the nose, which swings from side to side.
+    const turning = clamp(lerp(this.vehicle.angular.y, this.yaw.velocity, this.vehicle.driftAmount), -1.6, 1.6) * speed;
     const gaze = yaw + this.look.update(turning * c.lookInto, 5, dt);
     this.target.set(p.x - Math.sin(gaze) * c.lookAhead * side, (height + p.y) / 2 + 0.5, p.z - Math.cos(gaze) * c.lookAhead * side);
     this.shake.update(dt, c.shake * shakeScale);

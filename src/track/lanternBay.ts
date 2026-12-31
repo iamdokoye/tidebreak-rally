@@ -1,3 +1,4 @@
+import { SMALL_PALM } from './breakables';
 import { seeded } from '../core/math';
 import type { Node, SectionStyle } from './ribbon';
 import { gapAt, node, smooth, type Layout, type Track } from './track';
@@ -8,8 +9,8 @@ const STYLES: Record<string, SectionStyle> = {
   tunnel: { surface: 'asphalt', walls: true, roof: 'sealed' },
   highway: { surface: 'asphalt', walls: true, pier: true, floor: 2.2 },
   canal: { surface: 'asphalt', walls: true, pier: true, floor: -5 },
-  oldTown: { surface: 'asphalt' },
-  market: { surface: 'wet' },
+  oldTown: { surface: 'asphalt', cobbled: true },
+  market: { surface: 'wet', cobbled: true },
   docks: { surface: 'metal', walls: true, pier: true, floor: -5 },
   scaffold: { surface: 'metal', pier: true, floor: 3.4 },
   garden: { surface: 'deep' },
@@ -17,14 +18,14 @@ const STYLES: Record<string, SectionStyle> = {
 
 /** Along the harbour, up the avenue, through the hill, over the city on the highway, down through the old town and out across the docks. */
 const MAIN: Node[] = [
-  node(-196, 214, 2.2, 9.5, 'quay'), node(-120, 217, 2.2, 9.5, 'quay'), node(-40, 214, 2.2, 9.5, 'quay'), node(50, 214, 2.3, 9.5, 'quay'), node(140, 210, 2.5, 9.5, 'quay'), node(212, 196, 2.8, 9, 'quay'),
-  node(262, 158, 3.2, 8.5, 'avenue'), node(277, 108, 3.6, 8.5, 'avenue'), node(262, 62, 4, 8.5, 'avenue'), node(226, 22, 4.6, 8.5, 'avenue'), node(222, -22, 5, 8.5, 'avenue'), node(256, -62, 5.4, 8.5, 'avenue'),
-  node(286, -108, 6, 8.5, 'tunnel'), node(292, -158, 6.4, 8, 'tunnel'), node(266, -206, 6.4, 8, 'tunnel'),
-  node(214, -232, 6.6, 8.5, 'highway'), node(150, -238, 9, 8.5, 'highway'), node(80, -233, 13.5, 8.5, 'highway'), node(10, -236, 16, 8.5, 'highway'),
-  node(-40, -240, 17, 8.5, 'canal'), node(-124, -234, 15, 9, 'highway'), node(-196, -208, 14, 8.5, 'highway'), node(-242, -160, 11.5, 8.5, 'highway'), node(-246, -104, 7.6, 8.5, 'highway'),
-  node(-214, -62, 4.6, 8.5, 'oldTown'), node(-164, -46, 3.6, 9, 'oldTown'), node(-108, -58, 3.2, 8.5, 'oldTown'), node(-52, -66, 3.2, 8, 'oldTown'), node(-6, -44, 3.4, 7.8, 'oldTown'),
-  node(12, 2, 3.8, 7.8, 'market'), node(-8, 46, 3.8, 7.8, 'market'), node(-56, 62, 3.6, 7.8, 'oldTown'), node(-108, 58, 3.2, 8, 'oldTown'), node(-160, 64, 2.8, 8, 'oldTown'),
-  node(-214, 80, 2.6, 8, 'docks'), node(-260, 110, 2.6, 8, 'docks'), node(-282, 154, 2.6, 8.5, 'docks'), node(-256, 198, 2.4, 9, 'docks'),
+  node(-196, 214, 2.2, 7.2, 'quay'), node(-120, 217, 2.2, 7.2, 'quay'), node(-40, 214, 2.2, 7.2, 'quay'), node(50, 214, 2.3, 7.2, 'quay'), node(140, 210, 2.5, 7.2, 'quay'), node(212, 196, 2.8, 6.8, 'quay'),
+  node(262, 158, 3.2, 6.5, 'avenue'), node(277, 108, 3.6, 6.5, 'avenue'), node(262, 62, 4, 6.5, 'avenue'), node(226, 22, 4.6, 6.5, 'avenue'), node(222, -22, 5, 6.5, 'avenue'), node(256, -62, 5.4, 6.5, 'avenue'),
+  node(286, -108, 6, 6.5, 'tunnel'), node(292, -158, 6.4, 6.1, 'tunnel'), node(266, -206, 6.4, 6.1, 'tunnel'),
+  node(214, -232, 6.6, 6.5, 'highway'), node(150, -238, 9, 6.5, 'highway'), node(80, -233, 13.5, 6.5, 'highway'), node(10, -236, 16, 6.5, 'highway'),
+  node(-40, -240, 17, 6.5, 'canal'), node(-124, -234, 15, 6.8, 'highway'), node(-196, -208, 14, 6.5, 'highway'), node(-242, -160, 11.5, 6.5, 'highway'), node(-246, -104, 7.6, 6.5, 'highway'),
+  node(-214, -62, 4.6, 6.5, 'oldTown'), node(-164, -46, 3.6, 6.8, 'oldTown'), node(-108, -58, 3.2, 6.5, 'oldTown'), node(-52, -66, 3.2, 6.1, 'oldTown'), node(-6, -44, 3.4, 5.9, 'oldTown'),
+  node(12, 2, 3.8, 5.9, 'market'), node(-8, 46, 3.8, 5.9, 'market'), node(-56, 62, 3.6, 5.9, 'oldTown'), node(-108, 58, 3.2, 6.1, 'oldTown'), node(-160, 64, 2.8, 6.1, 'oldTown'),
+  node(-214, 80, 2.6, 6.1, 'docks'), node(-260, 110, 2.6, 6.1, 'docks'), node(-282, 154, 2.6, 6.5, 'docks'), node(-256, 198, 2.4, 6.8, 'docks'),
 ];
 
 const bounds = { minX: -640, maxX: 640, minZ: -560, maxZ: 520, cell: 5 };
@@ -63,9 +64,9 @@ function dress(track: Track) {
       const hx = 7 + random() * (old ? 4 : 7);
       const hz = 7 + random() * 5;
       const height = old ? 9 + random() * 11 : 18 + random() ** 1.6 * 58;
-      const v = side * (m.half[i] + 6.5 + hz + random() * 2);
+      const v = side * (m.half[i] + (old ? 4.6 : 5.6) + hz + random() * 1.4);
       const heading = Math.atan2(-m.dx[i], -m.dz[i]);
-      build(m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v, hx, hz, height, heading + (side > 0 ? -Math.PI / 2 : Math.PI / 2), 4.5);
+      build(m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v, hx, hz, height, heading + (side > 0 ? -Math.PI / 2 : Math.PI / 2), old ? 3.2 : 4.2);
     }
   }
   for (let tries = 0; tries < 2600; tries++) {
@@ -88,11 +89,30 @@ function dress(track: Track) {
     track.lamps.push({ x, y, z, scale: 1, turn: Math.atan2(-m.dx[i], -m.dz[i]) + (side > 0 ? -Math.PI / 2 : Math.PI / 2) });
     if (!m.walls[i]) track.obstacles.push({ x, z, radius: 0.25, top: y + 7 });
   }
+  // Market stalls along the old streets, drums and cones wherever there is pavement.
+  for (let i = 0; i < m.count; i += 5) {
+    if (m.walls[i] || m.pier[i] || m.roof[i] || m.gap[i]) continue;
+    const market = m.section[i] === 'market';
+    for (const side of [-1, 1]) {
+      const stall = m.cobbled[i] && random() < (market ? 0.75 : 0.22);
+      const kind = stall ? 'stall' : ['cone', 'drum', 'drum'][Math.floor(random() * 3)];
+      if (!stall && random() > 0.3) continue;
+      const v = side * (m.half[i] + (stall ? 2.3 : 1.3));
+      const [x, z] = [m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v];
+      const solid = stall ? 1.3 : kind === 'drum' ? 0.55 : 0;
+      if (track.beyondRoads(x, z) < 1 || !track.clearOfThings(x, z, solid + 0.2)) continue;
+      track.stand(kind, x, z, { turn: Math.atan2(-m.dx[i], -m.dz[i]) + (side > 0 ? -Math.PI / 2 : Math.PI / 2), solid, tall: stall ? 2.7 : 1.3 });
+    }
+  }
   const palm = (x: number, z: number) => {
     const y = track.terrain(x, z);
     if (y < 1 || !track.clearOfRoads(x, z, 3) || !track.clearOfThings(x, z, 2.4)) return;
-    track.palms.push({ x, y, z, scale: 0.8 + random() * 0.45, turn: random() * 6.28 });
-    track.obstacles.push({ x, z, radius: 0.5, top: y + 8 });
+    // About half are young ones that snap; the rest are plainly bigger, and solid.
+    const age = random();
+    const place = { x, y, z, scale: age < 0.5 ? 0.5 + age * 0.5 : 1 + (age - 0.5) * 0.6, turn: random() * 6.28 };
+    track.palms.push(place);
+    if (place.scale < SMALL_PALM) track.breakable('palm', place, 0.4, 5 * place.scale);
+    else track.obstacles.push({ x, z, radius: 0.5, top: y + 8 });
   };
   for (let i = 4; i < m.count; i += 8) {
     if (m.roof[i] || m.pier[i]) continue;
@@ -105,8 +125,9 @@ function dress(track: Track) {
   for (const [s, v] of [[40, 12.6], [44, 12.6], [track.find(-160, 64) - 12, -11], [track.find(-160, 64) - 9, -12]] as [number, number][]) {
     const p = track.poseAt(s, v);
     const y = track.heightAt(p.x, p.z);
-    track.crates.push({ x: p.x, y, z: p.z, scale: 1.3, turn: random() * 1.5 });
-    track.obstacles.push({ x: p.x, z: p.z, radius: 0.95, top: y + 1.4 });
+    const place = { x: p.x, y, z: p.z, scale: 1.3, turn: random() * 1.5 };
+    track.crates.push(place);
+    track.breakable('crate', place, 0.8, 1.4);
   }
 }
 
