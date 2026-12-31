@@ -28,7 +28,8 @@ export interface Theme {
   fog: { near: number; far: number };
   /** What shaded and shiny surfaces reflect: sky above, horizon, ground. */
   bounce: { top: string; haze: string; ground: string; power: number };
-  water: { shallow: string; deep: string };
+  /** `swell` is how high the open sea rolls: 0 a mill pond, 1 a fresh breeze, 1.5 rough. */
+  water: { shallow: string; deep: string; swell: number };
   exposure: number;
   /** Colour of the open land. */
   land: (x: number, z: number, h: number, out: Color) => Color;
@@ -82,7 +83,7 @@ export const themes: Record<MapId, Theme> = {
     sky: { top: '#4a4fa8', warm: '#ffb070', haze: '#e6a8b4', cloud: '#ffd3bd', shade: '#a081b4', clouds: 0.5, stars: 0 },
     fog: { near: 60, far: 1900 },
     bounce: { top: '#8a83cc', haze: '#f0b5a4', ground: '#b9805f', power: 0.68 },
-    water: { shallow: '#4fd0cb', deep: '#2a6d9c' },
+    water: { shallow: '#4fd0cb', deep: '#2a6d9c', swell: 1.4 },
     exposure: 1,
     /** Sand by height and place: wet at the shore, grassy inland, terracotta on the high dunes. */
     land: (x, z, h, out) => {
@@ -107,7 +108,7 @@ export const themes: Record<MapId, Theme> = {
     sky: { top: '#1d2466', warm: '#ff8a5e', haze: '#a9789f', cloud: '#f79a94', shade: '#54478a', clouds: 0.62, stars: 1 },
     fog: { near: 50, far: 1700 },
     bounce: { top: '#5a5fb4', haze: '#d98a94', ground: '#5f4a62', power: 0.75 },
-    water: { shallow: '#46a9a8', deep: '#1f4f6b' },
+    water: { shallow: '#46a9a8', deep: '#1f4f6b', swell: 0.45 },
     exposure: 1.08,
     land: (x, z, h, out) => {
       const patch = Math.sin(x * 0.031 + Math.sin(z * 0.027) * 2) + Math.sin(z * 0.036 - x * 0.011);
@@ -132,7 +133,7 @@ export const themes: Record<MapId, Theme> = {
     sky: { top: '#2c3050', warm: '#ff8a40', haze: '#bd7a5e', cloud: '#d98a62', shade: '#443c4c', clouds: 0.66, stars: 0 },
     fog: { near: 50, far: 1500 },
     bounce: { top: '#747a9c', haze: '#d6966c', ground: '#6a4234', power: 0.85 },
-    water: { shallow: '#4a8f96', deep: '#22485f' },
+    water: { shallow: '#4a8f96', deep: '#22485f', swell: 1.4 },
     exposure: 1.1,
     /** Black glass at the shore, ash and rust above, a little moss where nothing has burnt lately. */
     land: (x, z, h, out) => {
@@ -159,7 +160,7 @@ export const themes: Record<MapId, Theme> = {
     sky: { top: '#1c2b66', warm: '#f4a898', haze: '#9bc4e6', cloud: '#e6d8f2', shade: '#4c5f9c', clouds: 0.52, stars: 0.7 },
     fog: { near: 55, far: 1700 },
     bounce: { top: '#68a6d8', haze: '#c6dff2', ground: '#6f8aa8', power: 0.8 },
-    water: { shallow: '#7ce2ec', deep: '#245d8c' },
+    water: { shallow: '#7ce2ec', deep: '#245d8c', swell: 0.4 },
     exposure: 1.02,
     land: (x, z, h, out) => {
       const patch = Math.sin(x * 0.038 + Math.sin(z * 0.044) * 1.7) * Math.sin(z * 0.041 + 0.8) + Math.sin(x * 0.015 - z * 0.018);

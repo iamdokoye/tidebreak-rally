@@ -654,7 +654,9 @@ export class Vehicle {
     if (spot.onRoad && !flipped && this.groundedWheels > 1 && spot.shortcut < 0) this.safeS = spot.s;
     // Flying over a gap is fine; sitting at the bottom of one is not.
     const away = spot.beyond > config.reset.margin || (!spot.onRoad && spot.beyond < 0 && this.groundedWheels > 0);
-    this.lostTime = flipped || away ? this.lostTime + dt : 0;
+    // Wedged between things beside the road: pushing, and going nowhere.
+    const wedged = spot.beyond > 0 && Math.abs(this.pull) > 7 && this.airTime < 0.5 && this.velocity.length() < 1.5;
+    this.lostTime = flipped || away || wedged ? this.lostTime + dt : 0;
 
     const sunk = p.y < dimensions.waterLevel + 0.7 && this.track.terrain(p.x, p.z) < dimensions.waterLevel - config.reset.depth;
     const molten = p.y - this.rideHeight < this.track.lakeAt(p.x, p.z) + 0.1;

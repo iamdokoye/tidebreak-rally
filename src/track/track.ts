@@ -107,6 +107,10 @@ export interface Layout {
 export const SIZE = 1.4;
 export const node = (x: number, z: number, y: number, half: number, section: string): Node => ({ x: x * SIZE, z: z * SIZE, y, half: half * 1.15, section });
 
+/** Metres past the road's edge: how wide a wall's flat top is, and where the ground behind it meets the land. */
+const RIM = 1.2;
+const LEDGE = 9.5;
+
 /** `ramp` and `length` are real metres. */
 export const gapAt = (x: number, z: number, ramp: number, rampHeight: number, length: number): Gap => ({ x: x * SIZE, z: z * SIZE, ramp, rampHeight, length });
 
@@ -269,6 +273,7 @@ export class Track {
     this.road = -Infinity;
     this.under = 'deep';
     this.consider(this.main, this.onMain(x, z, this.spot, y), y);
+    this.considerTop(this.spot, y);
     for (let k = 0; this.road === -Infinity && k < this.shortcuts.length; k++) {
       const at = this.onShortcut(k, x, z, this.spot2);
       if (at) this.consider(this.shortcuts[k].ribbon, at, y);
@@ -293,6 +298,23 @@ export class Track {
     } else if (!ribbon.pier[i]) {
       this.beside = Math.max(this.beside, lerp(edge, this.land, smooth(0, 3, beyond)));
     }
+  }
+
+  /** The top of a wall or cliff beside the road, and the ground running back from it, as drawn. For whatever is up there. */
+  private considerTop(at: OnRibbon, y: number) {
+    const beyond = Math.abs(at.v) - at.half;
+    if (beyond < 0.35 || beyond > LEDGE) return;
+    const m = this.main;
+    const i = m.wrap(Math.round(at.f));
+    const side = at.v > 0 ? 1 : -1;
+    const rise = m.sample(m.rise[side > 0 ? 1 : 0], at.f);
+    if (rise < 0.8) return;
+    const base = m.height(at.f, side * at.half);
+    if (base + rise > y + 0.6) return;
+    const v = side * (at.half + LEDGE);
+    const back = Math.max(this.terrain(m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v) - 0.2, base - 1);
+    this.beside = Math.max(this.beside, lerp(base + rise, back, clamp((beyond - RIM) / (LEDGE - RIM), 0, 1)));
+    if (beyond < RIM) this.under = 'packed';
   }
 
   ground(x: number, y: number, z: number, out: GroundHit): GroundHit {
@@ -428,7 +450,8 @@ export class Track {
       const side = Math.sign(at.v);
       const past = Math.abs(at.v) - at.half - 0.35;
       if (past > -radius && past < 0.9) hit(m.dz[i] * side, -m.dx[i] * side, past + radius);
-      else if (past >= 0.9 && past < 1.8 + radius) hit(-m.dz[i] * side, m.dx[i] * side, 1.8 + radius - past);
+      // A little under the top still counts as on it.
+      else if (past >= 0.9 && past < 1.8 + radius && bottom < m.y[i] + rise - 0.5) hit(-m.dz[i] * side, m.dx[i] * side, 1.8 + radius - past);
     }
     const over = Math.abs(at.v) - (at.half - radius);
     if (m.walls[i] && over > 0 && over < radius + 5 && bottom > m.y[i] - 3) {

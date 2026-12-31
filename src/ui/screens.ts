@@ -7,6 +7,7 @@ import { formatTime, seatOf, type Race } from '../race/race';
 import { BUGGIES, CLASSES, DRIVERS, PAINT, paintOf, type CarClass } from '../race/roster';
 import { alone, LEVELS, MODES, ROOM_MODES, SOLO, type Rules } from '../race/rules';
 import { loadGhost } from '../race/ghost';
+import { loadTimes, type Time } from '../race/times';
 import { ITEM_NAMES } from '../race/items';
 import { ITEM_ICONS } from './icons';
 import type { Lobby } from '../net/room';
@@ -59,6 +60,14 @@ function row(name: string, status: string, load: number, paint = 'transparent') 
 export function seatRows({ players, connecting }: Lobby, rules: Rules) {
   const people = players.map((p, i) => row(p.name || 'Racer', p.load < 0 ? 'Lost connection' : p.load < 1 ? `Loading ${Math.round(p.load * 100)}%` : 'Ready', p.load, PAINT[seatOf(i, players.length, rules)]));
   return [...people, ...Array.from({ length: connecting }, () => row('New player', 'Connecting…', 0))];
+}
+
+/** One line of a leaderboard. */
+function timeRow(t: Time, i: number, mine: boolean) {
+  const tr = document.createElement('tr');
+  tr.classList.toggle('me', mine);
+  tr.append(...[String(i + 1), t.name || 'Racer', BUGGIES[t.buggy].name, formatTime(t.time), t.bestLap ? formatTime(t.bestLap) : '–'].map((text) => Object.assign(document.createElement('td'), { textContent: text })));
+  return tr;
 }
 
 /** A row of buttons where one is chosen. */
@@ -137,6 +146,7 @@ export class Screens {
             <h3>Track</h3>${mapCards}
             <h3>Mode</h3>${choices('mode', 'Mode', SOLO)}<small data-el="soloBlurb"></small>
             <div data-el="soloLevel"><h3>Computer drivers</h3>${choices('level', 'Computer drivers', LEVELS)}</div>
+            <div class="best" data-el="best" hidden><h3>Best times</h3><ol data-el="bestList"></ol></div>
             <button type="button" class="go" data-do="race">Race</button>
           </section>
         </div>
@@ -215,7 +225,8 @@ export class Screens {
       <div class="screen middle" data-el="results" hidden>
         <h2 data-el="resultTitle"></h2>
         <div class="verdict" data-el="verdict" hidden></div>
-        <table><thead><tr><th></th><th>Racer</th><th data-el="timeHead">Time</th><th data-el="lastHead">Best lap</th></tr></thead><tbody data-el="rows"></tbody></table>
+        <table data-el="raceTable"><thead><tr><th></th><th>Racer</th><th data-el="timeHead">Time</th><th data-el="lastHead">Best lap</th></tr></thead><tbody data-el="rows"></tbody></table>
+        <table class="times" data-el="times" hidden><thead><tr><th></th><th>Racer</th><th>Car</th><th>Time</th><th>Best lap</th></tr></thead><tbody data-el="timeRows"></tbody></table>
         <div class="row"><button type="button" class="go" data-do="rematch" data-el="rematchButton">Rematch</button><button type="button" data-do="swap" data-el="swapButton" hidden></button><button type="button" data-do="leave" data-el="leaveButton">Menu</button></div>
         <p class="hint" data-el="resultHint" role="status"></p>
       </div>`;
@@ -283,8 +294,20 @@ export class Screens {
     const best = solo.mode === 'trial' ? loadGhost(rules.map) : null;
     this.el.soloBlurb.textContent = best ? `${SOLO.trial.blurb} Best: ${formatTime(best.time)}.` : SOLO[solo.mode as keyof typeof SOLO].blurb;
     this.el.soloLevel.hidden = solo.mode === 'trial';
+    this.drawBest(rules, solo.mode);
     document.querySelectorAll('[data-mode-blurb]').forEach((el) => (el.textContent = MODES[roomMode].blurb));
     this.el.lobbyLevel.hidden = !MODES[roomMode].computers;
+  }
+
+  /** The three fastest on the chosen track. A knockout has no finishing time. */
+  private drawBest(rules: Rules, mode: Rules['mode']) {
+    const times = mode === 'knockout' ? [] : loadTimes(rules.map, mode === 'trial' ? 'trial' : 'race').slice(0, 3);
+    this.el.best.hidden = times.length === 0;
+    this.el.bestList.replaceChildren(...times.map((t) => {
+      const li = document.createElement('li');
+      li.append(Object.assign(document.createElement('b'), { textContent: formatTime(t.time) }), ` ${t.name || 'Racer'}`);
+      return li;
+    }));
   }
 
   show(name: ScreenName, error = '') {
@@ -359,7 +382,7 @@ export class Screens {
     this.el.shareButton.textContent = 'share' in navigator && matchMedia('(pointer: coarse)').matches ? 'Share link' : 'Copy link';
   }
 
-  setResults(race: Race, me: number, options: { title?: string; rematch: string; swap: string; canRematch: boolean; leave: string; hint: string; stage?: { stars: number; goal: string; note: string } }) {
+  setResults(race: Race, me: number, options: { title?: string; rematch: string; swap: string; canRematch: boolean; leave: string; hint: string; board?: { times: Time[]; rank: number }; stage?: { stars: number; goal: string; note: string } }) {
     this.el.resultTitle.textContent = options.title ?? this.verdict(race, me);
     const { stage } = options;
     this.el.verdict.hidden = !stage;
@@ -372,6 +395,11 @@ export class Screens {
         this.el.verdict.append(...lines);
       }
     }
+    const { board } = options;
+    this.el.times.hidden = !board;
+    // Alone against the clock, the board says it all.
+    this.el.raceTable.hidden = !!board;
+    if (board) this.el.timeRows.replaceChildren(...board.times.map((t, i) => timeRow(t, i, i === board.rank)));
     this.el.swapButton.textContent = options.swap;
     this.el.swapButton.hidden = !options.swap;
     this.el.timeHead.textContent = race.knockout ? 'Lasted' : 'Time';

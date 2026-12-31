@@ -21,6 +21,7 @@ import { mirrored } from './mirror';
 import { createLava, createSeams, Smoulder, Weights } from './volcano';
 import type { Theme } from './themes';
 import { Water } from './water';
+import { Loose } from '../effects/loose';
 import { Wrecks } from './wrecks';
 import type { Breakage } from '../race/breakage';
 import { BREAKS } from '../track/breakables';
@@ -57,6 +58,8 @@ export class Scenery {
   private tides: Tide[] = [];
   private smoulder: Smoulder | null = null;
   private wrecks: Wrecks;
+  /** Rigid bodies on this track. Does nothing until it is told to load. */
+  readonly loose: Loose;
   private cover: Cover | null = null;
   /** Left out of reflections. */
   readonly unmirrored: Object3D[] = [];
@@ -92,7 +95,8 @@ export class Scenery {
     for (const tide of this.tides) this.group.add(tide.group);
     this.addStructures();
     this.addBackground();
-    this.wrecks = new Wrecks(track);
+    this.loose = new Loose(track, theme.water.swell);
+    this.wrecks = new Wrecks(track, this.loose);
     this.group.add(this.wrecks.group);
 
     if (theme.cover) this.group.add(...(this.cover = new Cover(track, theme.cover, this.water.heights)).meshes);
@@ -193,6 +197,7 @@ export class Scenery {
   /** Free everything, before another map takes its place. */
   dispose() {
     this.water.forget();
+    this.loose.dispose();
     this.group.removeFromParent();
     this.group.traverse((o) => {
       const { geometry, material } = o as Partial<Mesh>;
@@ -236,7 +241,7 @@ export class Scenery {
     this.moving?.update(camera, this.quality.far, dt, breakage);
     for (const tide of this.tides) tide.update(time);
     this.smoulder?.update(time, camera, this.quality.particles);
-    this.water.update(time, dt);
+    this.water.update(time, dt, camera);
     this.cover?.update(camera);
     this.level(camera);
     this.sinceSort += Math.max(dt, 1 / 120);

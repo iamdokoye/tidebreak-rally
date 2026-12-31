@@ -3,6 +3,7 @@ import {
   Vector2, WebGLRenderTarget, type PerspectiveCamera, type WebGLRenderer,
 } from 'three';
 import { config } from '../config';
+import type { Cinema } from './cinema';
 import type { Grade } from './themes';
 import { GLOW_LAYER } from './materials';
 
@@ -17,6 +18,8 @@ const vertexShader = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Po
 export class GlowPipeline {
   /** Heat shimmer: screen centre and strength. */
   readonly heat = { x: 0.5, y: 0.4, amount: 0 };
+  /** Lens effects, once they have loaded. */
+  cinema: Cinema | null = null;
   private main!: WebGLRenderTarget;
   get target() {
     return this.main;
@@ -164,6 +167,7 @@ export class GlowPipeline {
 
   setSize(width: number, height: number, samples: number, steps: number) {
     this.dispose();
+    this.cinema?.setSize(width, height);
     const options = { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter };
     const depthTexture = new DepthTexture(width, height);
     this.main = new WebGLRenderTarget(width, height, { ...options, samples, depthTexture });
@@ -244,7 +248,7 @@ export class GlowPipeline {
     for (let i = LEVELS - 1; i > 0; i--) this.draw(renderer, this.up, this.mips[i], this.mips[i - 1]);
 
     const u = this.combine.uniforms;
-    u.scene.value = this.main.texture;
+    u.scene.value = (this.cinema?.render(camera, this.main, time) ?? this.main).texture;
     u.glow.value = this.mips[0].texture;
     u.strength.value = config.effects.bloom;
     u.saturation.value = config.effects.saturation * this.saturation;

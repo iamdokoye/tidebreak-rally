@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { config } from '../config';
 import { lerp, seeded } from '../core/math';
+import { Cinema } from './cinema';
 import { GlowPipeline } from './glow';
 import { GLOW_LAYER } from './materials';
 import { Mirror } from './mirror';
@@ -143,6 +144,11 @@ export class Stage {
 
   /** Build every shader now, for the same kind of target the race will draw to. */
   async compile(camera: PerspectiveCamera) {
+    // Only levels with the full pipeline have a use for lens effects, so others never download them.
+    if (this.quality.bloom && !this.pipeline.cinema) {
+      this.pipeline.cinema = await Cinema.open(this.renderer, camera).catch((e) => (console.warn('No lens effects:', e), null));
+      this.resize(this.width, this.height);
+    }
     this.renderer.setRenderTarget(this.quality.bloom ? this.pipeline.target : null);
     const built = this.renderer.compileAsync(this.scene, camera);
     this.renderer.setRenderTarget(null);

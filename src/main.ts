@@ -15,6 +15,7 @@ import { ITEM_NAMES, warningFor, type Warning } from './race/items';
 import { GhostRecorder, loadGhost, saveGhost, type GhostRun } from './race/ghost';
 import { fillGrid, formatTime, keepCars, Race, seatOf, type RaceEvent } from './race/race';
 import { overhead } from './race/knockout';
+import { addTime, type Time } from './race/times';
 import { PAINT, paintOf } from './race/roster';
 import { alone, modeAfter, MODES, type Rules } from './race/rules';
 import { openness } from './render/ground';
@@ -27,7 +28,7 @@ import { nextFrame, timeFrames, warmUp } from './render/warmUp';
 import { altLight, themes, type Theme } from './render/themes';
 import { MAPS, trackFor, type MapId } from './track/maps';
 import { changes, DebugPanel, restoreTuning, tunable } from './ui/debugPanel';
-import { Hud } from './ui/hud';
+import { Hud, ordinal } from './ui/hud';
 import { loadPlayer, loadProgress, loadRules, savePlayer, saveProgress, saveRules } from './ui/profile';
 import { LoadingScreen } from './ui/loading';
 import { Screens, seatRows } from './ui/screens';
@@ -92,6 +93,8 @@ let room: Room | null = null;
 let attemptAt: { chapter: number; index: number; run: StageRun; stars: number | null; unsaved?: boolean } | null = null;
 /** Time trial ghost recording and previous record for this track. */
 let trialState: { recorder: GhostRecorder; best: GhostRun | null; saved: boolean; beat: number | null } | null = null;
+/** The leaderboard after this race, and where it put the player. Only for full races on your own. */
+let timed: { times: Time[]; rank: number } | null = null;
 /** Behind the menus: the grid, parked. */
 let parade: Race | null = null;
 let time = 0;
@@ -311,6 +314,7 @@ async function begin(next: Game, at: typeof attemptAt = null) {
   quality.beforeRace();
   game = next;
   attemptAt = at;
+  timed = null;
   const isTrial = !at && next.race.rules.mode === 'trial';
   trialState = isTrial ? { recorder: new GhostRecorder(), best: loadGhost(nextMap), saved: false, beat: null } : null;
   light(at?.run.stage.alt ? altLights[map] : themes[map]);
@@ -342,6 +346,7 @@ async function begin(next: Game, at: typeof attemptAt = null) {
     await nextFrame();
     if (mine !== loads) return;
   }
+  loosen();
   sound.playMusic('race');
   hud.show(true);
   if (at) hud.say(at.run.text, 5);
@@ -352,6 +357,8 @@ async function begin(next: Game, at: typeof attemptAt = null) {
   if (covered || loading) cover(false);
 }
 let loads = 0;
+/** Rigid bodies for whatever gets broken. A big download, so only for devices with the power to use it, and never waited for. */
+const loosen = () => quality.level.particles >= 0.6 && void scenery.loose.load();
 
 function trouble(text: string | null) {
   const el = find('#trouble');
@@ -601,6 +608,10 @@ function step(dt: number) {
     // Kept the moment it is over, in case the page is closed on the results.
     if (mine.finished) settle(attemptAt);
   }
+  const { mode, map: raced } = game.race.rules;
+  if (!timed && !room && !attemptAt && mine.finished && (mode === 'trial' || mode === 'coop')) {
+    timed = addTime(raced, mode === 'trial' ? 'trial' : 'race', { time: mine.time, bestLap: mine.bestLap, buggy: mine.buggy, driver: mine.driver, name: player.name, at: Date.now() });
+  }
   if (trialState) {
     trialState.recorder.step(game.race.clock, mine);
     if (mine.finished && !trialState.saved) {
@@ -721,13 +732,15 @@ function updateResults(dt: number) {
   const trialHint = trialState && trialState.best && trialState.beat === null
     ? `Record to beat: ${formatTime(trialState.best.time)} (+${(race.racers[me].time - trialState.best.time).toFixed(2)} s)`
     : '';
+  const timeHint = timed && !trialState && timed.rank >= 0 ? `${timed.rank === 0 ? 'Your fastest' : `Your ${ordinal(timed.rank + 1)} fastest`} race on ${MAPS[race.rules.map].name}.` : '';
   screens.setResults(race, me, {
+    board: trialState && timed ? timed : undefined,
     title: trialTitle ?? (race.racers[me].finished ? undefined : 'Race over'),
     swap,
     rematch: guest ? (asked ? 'Asked' : 'Ask for a rematch') : 'Rematch',
     canRematch: !waiting && !asked && !(room instanceof HostRoom && !room.canStart),
     leave: guest ? 'Leave room' : room ? 'Lobby' : 'Menu',
-    hint: trialHint || (others.length && race.phase !== 'done' ? (others.length > 1 ? `${others.length} players are still racing.` : `${others[0].name} is still racing.`) : note.text || (guest ? 'The host starts the next race.' : '')),
+    hint: trialHint || (others.length && race.phase !== 'done' ? (others.length > 1 ? `${others.length} players are still racing.` : `${others[0].name} is still racing.`) : note.text || timeHint || (guest ? 'The host starts the next race.' : '')),
   });
 }
 
@@ -805,6 +818,7 @@ async function open() {
   warmed.add(warmKey(map));
   await invitedTo();
   opened = true;
+  loosen();
   if (startWaiting && room?.game) void begin(room.game);
   else if (room) toLobby();
   else if (failed) toMenu(failed);

@@ -1,4 +1,5 @@
 import { Group, InstancedMesh, Matrix4, Quaternion, Vector3, type BufferGeometry, type Material } from 'three';
+import type { Loose, Piece } from '../effects/loose';
 import type { Breakage } from '../race/breakage';
 import { BREAKS } from '../track/breakables';
 import type { Place, Track } from '../track/track';
@@ -8,6 +9,8 @@ const ROOM = 16;
 const GROW = 0.5;
 /** How long something knocked away lies there before it shrinks out of sight. */
 const LIE = 3.2;
+/** Longer when it is a rigid body, so there is time to run into it again. */
+const LIE_LOOSE = 9;
 
 type Style = 'tumble' | 'fall' | 'burst' | 'leap';
 const STYLE: Record<string, Style> = { palm: 'fall', crate: 'burst', pots: 'burst', stall: 'burst', fan0: 'leap', fan1: 'leap', fan2: 'leap' };
@@ -25,6 +28,8 @@ interface Wreck {
   turn: Quaternion;
   angle: number;
   middle: number;
+  /** Moved by Rapier, once that has loaded. */
+  piece: Piece | null;
 }
 
 /** Things knocked over: they fly, fall or jump aside, lie there, and later grow back where they stood. */
@@ -39,7 +44,7 @@ export class Wrecks {
   private p = new Vector3();
   private s = new Vector3();
 
-  constructor(private track: Track) {}
+  constructor(private track: Track, private loose: Loose) {}
 
   /** The model to use, shared with the ones left standing. */
   model(kind: string, geometry: BufferGeometry, material: Material) {
@@ -54,15 +59,15 @@ export class Wrecks {
 
   /** `from` is where the car was. */
   smash(k: number, v: Vector3, from: { x: number; z: number }) {
-    const { kind, place, tall, mover } = this.track.breakables[k];
+    const { kind, place, tall, radius, mover } = this.track.breakables[k];
     if (mover) return;
     const middle = tall * 0.45;
     const speed = Math.hypot(v.x, v.z);
     const side = Math.random() - 0.5;
     const push = 0.75 + Math.random() * 0.4;
-    this.wrecks = this.wrecks.filter((w) => w.k !== k);
+    this.wrecks = this.wrecks.filter((w) => w.k !== k || this.release(w));
     this.wrecks.push({
-      k, kind, style: STYLE[kind] ?? 'tumble', place, middle, angle: 0,
+      k, kind, style: STYLE[kind] ?? 'tumble', place, middle, angle: 0, piece: null,
       at: new Vector3(place.x, place.y + middle, place.z),
       v: new Vector3(v.x * push - v.z * side * 0.7, 2.5 + speed * (0.1 + Math.random() * 0.1), v.z * push + v.x * side * 0.7),
       // Falls or rolls the way it was pushed.
@@ -73,7 +78,20 @@ export class Wrecks {
     // People dive out of its path, to whichever side they were on.
     const wreck = this.wrecks[this.wrecks.length - 1];
     if (wreck.style === 'leap') wreck.v.set(-v.z, 0, v.x).normalize().multiplyScalar(((place.z - from.z) * v.x - (place.x - from.x) * v.z >= 0 ? 1 : -1) * 2.8);
+    if (wreck.style === 'tumble') {
+      wreck.piece = this.loose.add({
+        drum: { half: tall * 0.45, radius: Math.min(radius, tall * 0.7, 0.9) },
+        at: wreck.at, v: wreck.v, turn: wreck.turn, spin: this.p.copy(wreck.axis).multiplyScalar(wreck.spin), bounce: 0.25,
+      });
+    }
     this.hidden.add(place);
+  }
+
+  /** Always false, for use while filtering. */
+  private release(w: Wreck) {
+    if (w.piece) this.loose.remove(w.piece);
+    w.piece = null;
+    return false;
   }
 
   /** Returns whether something is standing again, so its usual copy can be drawn. */
@@ -90,7 +108,7 @@ export class Wrecks {
           count.set(w.kind, n + 1);
         }
       }
-      return t >= 0;
+      return t >= 0 || this.release(w);
     });
     for (const [kind, mesh] of this.meshes) {
       mesh.count = count.get(kind) ?? 0;
@@ -113,12 +131,22 @@ export class Wrecks {
       return true;
     }
     if (left < GROW) {
+      this.release(w);
       const k = 1 - left / GROW;
       this.m.compose(this.p.set(place.x, place.y, place.z), this.q.setFromAxisAngle(UP, place.turn), this.s.setScalar(place.scale * Math.max(0.01, k * (1.6 - 0.6 * k))));
       return true;
     }
-    if (w.style === 'burst' || t > LIE + 0.4) return false;
-    const size = place.scale * Math.min(1, Math.max(0.01, (LIE + 0.4 - t) / 0.4));
+    const lie = w.piece ? LIE_LOOSE : LIE;
+    if (w.style === 'burst' || t > lie + 0.4) return this.release(w);
+    const size = place.scale * Math.min(1, Math.max(0.01, (lie + 0.4 - t) / 0.4));
+    if (w.piece) {
+      const { body } = w.piece;
+      w.turn.copy(body.rotation());
+      w.at.copy(body.translation());
+      this.p.set(0, -w.middle, 0).applyQuaternion(w.turn).add(w.at);
+      this.m.compose(this.p, w.turn, this.s.setScalar(size));
+      return true;
+    }
     if (w.style === 'fall') {
       w.spin += Math.sin(w.angle + 0.1) * 7 * dt;
       w.angle += w.spin * dt;

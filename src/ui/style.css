@@ -274,7 +274,7 @@ body[data-screen='title'] .gear, body[data-screen='help'] .gear, body[data-scree
 .screen .cards button[aria-pressed='true'] { opacity: 1; box-shadow: inset 0 0 0 3px var(--gold); }
 .cards svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .cards button[aria-pressed='true']::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--gold); border-radius: 5px; }
-.cards b { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 11px 7px; background: linear-gradient(transparent, rgb(12 8 30 / 0.85)); font-size: 15px; }
+.cards b { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 7px; background: linear-gradient(transparent, rgb(12 8 30 / 0.85)); font-size: 14px; }
 .choices { display: flex; gap: 2px; }
 .screen .choices button { flex: 1; min-height: 42px; padding: 0 8px; }
 .screen .choices button:not(:first-child) { margin-left: -8px; }
@@ -319,6 +319,11 @@ body[data-screen='title'] .gear, body[data-screen='help'] .gear, body[data-scree
 .screen td:first-child { width: 48px; font: italic 800 22px/1 var(--display); }
 .screen td:nth-child(2)::before { content: ''; display: inline-block; width: 6px; height: 16px; margin-right: 11px; vertical-align: -2px; background: var(--paint); transform: skewX(-12deg); }
 .screen tr.me td { background: var(--text); color: var(--night); font-weight: 700; }
+.screen .times td:nth-child(2)::before { display: none; }
+.best ol { display: flex; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.best li { flex: 1; min-width: 0; padding: 5px 10px; overflow: hidden; background: rgb(255 255 255 / 0.07); color: var(--soft); text-overflow: ellipsis; white-space: nowrap; }
+.best b { display: block; color: var(--text); font: italic 800 19px/1.1 var(--display); font-variant-numeric: tabular-nums; }
+.best li:first-child b { color: var(--gold); }
 /* Championship */
 .championship .left { width: 430px; }
 .championship .cards b { display: grid; line-height: 1.2; }

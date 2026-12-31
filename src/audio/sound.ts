@@ -6,6 +6,7 @@ import type { Warning } from '../race/items';
 import type { Race, RaceEvent } from '../race/race';
 import type { SettingsStore } from '../ui/settings';
 import { Music } from './music';
+import { loadSamples, type SampleName } from './samples';
 
 /** Loop volume and brightness of tyres on each surface. */
 const ROLL = {
@@ -33,7 +34,7 @@ interface Motor {
   pan: StereoPannerNode;
 }
 
-/** Every sound is made here from oscillators and noise. Nothing plays until the first tap or key press. */
+/** Every sound is made in code: from oscillators and noise here, and the gritty ones by ZzFX. Nothing plays until the first tap or key press. */
 export class Sound {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -41,6 +42,8 @@ export class Sound {
   private music!: GainNode;
   private band: Music | null = null;
   private noise!: AudioBuffer;
+  /** Empty until they have loaded; plainer sounds stand in until then. */
+  private samples = new Map<SampleName, AudioBuffer>();
   private motors: Motor[] = [];
   private roll!: { filter: BiquadFilterNode; gain: GainNode };
   private skid!: { filter: BiquadFilterNode; gain: GainNode };
@@ -104,6 +107,7 @@ export class Sound {
     this.jet = this.loop('lowpass', 1500, 0.8);
     this.band = new Music(ctx, this.music, this.noise);
     this.applyVolumes();
+    loadSamples(ctx).then((made) => (this.samples = made), (e) => console.warn('Simpler sounds in use:', e));
     if (this.wanted) this.band.start(this.wanted === 'menu');
   }
 
@@ -233,14 +237,14 @@ export class Sound {
     }
     if (v.hops !== s.hops) this.sweep(240, 520, 0.12, 'triangle', 0.24);
     if (v.boosts !== s.boosts) {
-      this.sweep(160, 900, 0.34, 'sawtooth', 0.17);
-      this.hiss(2400, 0.4, 0.3);
+      this.sweep(160, 900, 0.34, 'sawtooth', 0.12);
+      if (!this.sample('nitro', 0.34)) this.hiss(2400, 0.4, 0.3);
     }
     if (v.bumps !== s.bumps) {
       this.crack('wall', 0.4);
       this.thump(180, 0.12, 0.5, 0, WEIGHT_LAG);
     }
-    if (wet && !s.wet) this.hiss(1100, 0.45, 0.42);
+    if (wet && !s.wet && !this.sample('splash', 0.36)) this.hiss(1100, 0.45, 0.42);
     const level = Math.floor(v.boost.stored + 0.001);
     if (level > s.level) this.tone([0, 520, 660, 880][level] ?? 880, 0.14, 'triangle', 0.24);
     this.seen = { landings: v.landings, hops: v.hops, boosts: v.boosts, bumps: v.bumps, level, wet };
@@ -268,7 +272,7 @@ export class Sound {
     const v = mine ? 1 : near;
     if (v < 0.03) return;
     switch (e.type) {
-      case 'pickup': if (mine) [0, 7, 12].forEach((n, i) => this.tone(740 * 2 ** (n / 12), 0.09, 'triangle', 0.2, i * 0.05)); break;
+      case 'pickup': if (mine && !this.sample('pickup', 0.26)) [0, 7, 12].forEach((n, i) => this.tone(740 * 2 ** (n / 12), 0.09, 'triangle', 0.2, i * 0.05)); break;
       case 'use':
         if (e.item === 'shield') this.sweep(300, 1200, 0.4, 'sine', 0.24 * v, pan);
         if (e.item === 'surge') {
@@ -326,7 +330,7 @@ export class Sound {
         }
         this.crack(e.item === 'drone' ? 'drone' : 'mine', 0.7 * v, pan);
         this.thump(90, 0.4, 0.95 * v, pan, WEIGHT_LAG);
-        this.hiss(700, 0.55, 0.6 * v, pan, WEIGHT_LAG);
+        if (!this.sample('blast', 0.7 * v, pan, WEIGHT_LAG)) this.hiss(700, 0.55, 0.6 * v, pan, WEIGHT_LAG);
         break;
       case 'hit':
         if (e.item && e.item !== 'none' && e.item !== 'shield') this.crack(e.item === 'scrap' || e.item === 'fire' ? 'body' : e.item, 0.7 * v, pan);
@@ -334,7 +338,7 @@ export class Sound {
         if (e.item !== 'emp') {
           this.thump(70, 0.35, 0.8 * v, pan, WEIGHT_LAG);
           this.hiss(1900, 0.3, 0.4 * v, pan, WEIGHT_LAG);
-        }
+        } else this.sample('zap', 0.34 * v, pan, WEIGHT_LAG);
         if (mine) this.bark(driver, 'ouch', 0.16, 0);
         else if (e.by === me) this.bark(driver, 'hype', 0.14, 0);
         break;
@@ -346,7 +350,8 @@ export class Sound {
         if (!size) this.sweep(520, 900, 0.14, 'triangle', 0.1 * v, pan); // someone jumping clear
         else {
           this.crack('body', (0.18 + size) * v, pan);
-          this.hiss(2600 - size * 5000, 0.14 + size, (0.2 + size) * v, pan);
+          // Bigger things break lower.
+          if (!this.sample('crunch', (0.22 + size) * v, pan, 0, 1.25 - size * 2)) this.hiss(2600 - size * 5000, 0.14 + size, (0.2 + size) * v, pan);
           this.thump(230 - size * 400, 0.12 + size * 0.4, (0.2 + size * 1.6) * v, pan, WEIGHT_LAG);
         }
         break;
@@ -401,6 +406,22 @@ export class Sound {
     node.connect(g).connect(p).connect(this.effects);
     source.start(t);
     source.stop(t + length + 0.02);
+  }
+
+  /** Returns false while it is still being made. `rate` is its pitch, which also varies a little each time. */
+  private sample(name: SampleName, volume: number, pan = 0, delay = 0, rate = 1) {
+    const buffer = this.samples.get(name);
+    if (!this.ctx || !buffer) return false;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = Math.max(0.5, rate) * (0.94 + Math.random() * 0.12);
+    const g = this.ctx.createGain();
+    g.gain.value = volume;
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = pan;
+    src.connect(g).connect(p).connect(this.effects);
+    src.start(this.ctx.currentTime + delay);
+    return true;
   }
 
   private tone(frequency: number, length: number, type: OscillatorType, volume: number, delay = 0, pan = 0) {

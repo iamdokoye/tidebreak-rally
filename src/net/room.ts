@@ -7,7 +7,7 @@ import { cleanPlayer, cleanSeat, decode, encodeInputs, encodeSnap, SEATS, type L
 
 /** No I, L or O, which are easy to misread. */
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
-const PREFIX = 'tidebreak-rally-10-';
+const PREFIX = 'tidebreak-rally-11-';
 const TIMEOUT = 5000;
 /** How long someone may take to connect before the lobby stops expecting them. */
 const PATIENCE = 15000;

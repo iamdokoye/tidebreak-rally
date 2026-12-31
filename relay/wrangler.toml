@@ -4,7 +4,7 @@ compatibility_date = "2026-12-01"
 
 [vars]
 # Pages allowed to ask for a relay pass, comma separated.
-ORIGINS = "https://8waeimuc8qry.opengamesandbox.com,http://localhost:5173"
+ORIGINS = "https://8waeimuc8qry.opengamesandbox.com,https://tidebreak-rally.vercel.app,http://localhost:5173"
 
 [[ratelimits]]
 name = "LIMIT"

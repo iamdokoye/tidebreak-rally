@@ -7,6 +7,7 @@ import { Debris } from '../effects/debris';
 import { ItemViews } from '../effects/itemViews';
 import { RacerEffects } from '../effects/racerEffects';
 import { SpeedStreaks } from '../effects/screen';
+import { SeaSpray } from '../effects/seaSpray';
 import { TyreContact } from '../effects/tyreContact';
 import { TyreMarks } from '../effects/tyreMarks';
 import { WheelRays } from '../effects/wheelRays';
@@ -44,6 +45,7 @@ export class RaceView {
   private marks: TyreMarks;
   private contact: TyreContact;
   private debris: Debris;
+  private spray: SeaSpray;
   private trail = 0;
   private streaks = new SpeedStreaks();
   private seen: { resets: number; landings: number };
@@ -69,6 +71,8 @@ export class RaceView {
   private ghostView: { group: Group; material: ShaderMaterial; run: GhostRun } | null = null;
   /** Menus: circle the parked buggy. */
   showroom = false;
+  /** The player asked for less flashing and bending of the picture. */
+  private calm = false;
 
   constructor(private stage: Stage, private scenery: Scenery, private race: Race, readonly me: number, ghost: GhostRun | null = null) {
     const vehicles = race.racers.map((r) => r.vehicle);
@@ -79,11 +83,13 @@ export class RaceView {
     this.chase = new ChaseCamera(vehicles[me], this.buggies[me], race.track);
     this.effects = new RacerEffects(vehicles, race.track);
     this.items = new ItemViews(race.racers, race.track);
-    this.debris = new Debris(race.track);
+    this.debris = new Debris(race.track, scenery.loose);
+    scenery.loose.setCars(vehicles.length);
+    this.spray = new SeaSpray(race.track, scenery.theme.water.swell);
     this.marks = new TyreMarks(vehicles, scenery.theme);
     this.contact = new TyreContact(vehicles);
     this.rays = new WheelRays(vehicles[me]);
-    this.group.add(...this.buggies.map((b) => b.group), this.effects.group, this.items.group, this.debris.mesh, this.marks.mesh, this.contact.mesh, this.rays.lines, this.streaks.mesh, this.arrow, this.lock.mesh);
+    this.group.add(...this.buggies.map((b) => b.group), this.effects.group, this.items.group, this.debris.mesh, this.spray.group, this.marks.mesh, this.contact.mesh, this.rays.lines, this.streaks.mesh, this.arrow, this.lock.mesh);
     if (race.twist.trick === 'dark') {
       const beam = (this.beam = glows(new SpotLight('#ffe9c4', 0, 38, 0.4, 0.9, 1)));
       this.group.add(beam, beam.target);
@@ -133,7 +139,7 @@ export class RaceView {
   }
 
   setQuality(q: Quality) {
-    this.effects.amount = q.particles;
+    this.effects.amount = this.spray.amount = q.particles;
   }
 
   step(time: number) {
@@ -147,6 +153,9 @@ export class RaceView {
     const d = this.point.set(e.x, e.y, e.z).distanceTo(chase.camera.position);
     const felt = clamp(1.2 - d / 45, 0, 1);
     const tint = TINT[e.item ?? 'emp'];
+    // Far-off blasts would only smear the horizon.
+    const { cinema } = this.stage.pipeline;
+    const ripple = (power: number) => d < 70 && !this.calm && cinema?.blast(e, power);
     switch (e.type) {
       case 'pickup': effects.burst(e.x, e.y, e.z, palette.cyan, 16, 6); break;
       case 'use':
@@ -156,12 +165,13 @@ export class RaceView {
           this.buggies[e.racer]?.react(2);
         }
         break;
-      case 'pulse': effects.burst(e.x, e.y + 0.6, e.z, palette.cyan, 50, 15); chase.shake.add(felt * 0.6); break;
+      case 'pulse': effects.burst(e.x, e.y + 0.6, e.z, palette.cyan, 50, 15); chase.shake.add(felt * 0.6); ripple(1.2); break;
       case 'blast':
         effects.burst(e.x, e.y + 0.5, e.z, e.item === 'frost' ? '#88f4ff' : palette.coral, 60, 14);
         if (e.item === 'frost') effects.burst(e.x, e.y + 0.7, e.z, '#ffffff', 36, 12);
         else effects.boom(e.x, e.y, e.z);
         chase.shake.add(felt);
+        ripple(1);
         break;
       case 'hit':
         effects.burst(e.x, e.y + 0.6, e.z, tint, 34, 9);
@@ -170,7 +180,10 @@ export class RaceView {
           this.debris.scatter(e.x, e.y, e.z, this.race.racers[e.racer].vehicle.velocity, color(paintOf(this.race.racers[e.racer])), Math.round((e.item === 'disc' ? 7 : 14) * Math.max(0.4, effects.amount)));
         }
         if (e.by !== undefined && e.by >= 0) this.buggies[e.by]?.react(1.1);
-        if (mine) chase.shake.add(1);
+        if (mine) {
+          chase.shake.add(1);
+          if (!this.calm) cinema?.knock(1);
+        }
         break;
       case 'clash': effects.burst(e.x, e.y + 0.3, e.z, palette.gold, 46, 12); effects.burst(e.x, e.y + 0.3, e.z, tint, 24, 7); chase.shake.add(felt * 0.5); break;
       case 'block': effects.burst(e.x, e.y + 0.6, e.z, palette.cyan, 50, 11); if (mine) chase.shake.add(0.5); break;
@@ -207,6 +220,7 @@ export class RaceView {
         if (e.by !== undefined && e.by >= 0) this.buggies[e.by]?.react(1.6);
         if (mine || e.by === this.me) chase.shake.add(1);
         else chase.shake.add(felt * 0.4);
+        ripple(0.7);
         break;
       }
       case 'drop': effects.burst(e.x, e.y + 0.6, e.z, palette.gold, 40, 12); effects.boom(e.x, e.y, e.z); break;
@@ -215,6 +229,7 @@ export class RaceView {
   }
 
   update(alpha: number, dt: number, time: number, reduced: boolean) {
+    this.calm = reduced;
     const { race, stage, chase } = this;
     const m = race.track.main;
     const camera = chase.camera;
@@ -296,7 +311,9 @@ export class RaceView {
     const { effects } = this;
     effects.update(dt, camera, stage.renderer.domElement.height);
     this.items.update(race.items.things, time, reduced, this.buggies);
+    this.scenery.loose.step(dt, time, this.buggies.map((b) => (b.group.visible ? b : null)));
     this.debris.update(dt);
+    this.spray.update(time, dt, camera, vehicle, stage.renderer.domElement.height);
     // Discs throw sparks where they skim the ground.
     for (this.trail += dt * 60; this.trail >= 1; this.trail--) {
       for (const t of race.items.things) if (t.kind === 'disc') effects.burst(t.x, t.y - 0.3, t.z, palette.coral, 1, 2.5);
@@ -305,7 +322,13 @@ export class RaceView {
     this.rays.update();
     const boosting = vehicle.boost.power;
     this.streaks.update(time, dt, boosting, camera.aspect, reduced);
-    const { heat } = stage.pipeline;
+    const { heat, cinema } = stage.pipeline;
+    if (cinema) {
+      cinema.rush = reduced ? 0 : boosting;
+      // The car is all there is to look at in the menus and once it is home.
+      cinema.focused = this.showroom || race.racers[this.eye].finished;
+      cinema.subject.copy(this.buggies[this.eye].position);
+    }
     heat.amount += (boosting - heat.amount) * Math.min(1, dt * 8);
     this.point.set(0, 0.2, 2.8).applyQuaternion(this.buggies[this.eye].rotation).add(this.buggies[this.eye].position).project(camera);
     heat.x = this.point.x * 0.5 + 0.5;
@@ -352,6 +375,7 @@ export class RaceView {
   }
 
   dispose() {
+    this.debris.dispose();
     this.group.removeFromParent();
     this.buggies.forEach((b) => b.dispose());
     this.group.traverse((o) => {

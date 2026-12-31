@@ -32,7 +32,10 @@ export async function warmUp(stage: Stage, scenery: Scenery, view: RaceView, tra
     o.frustumCulled = false;
     if ((o as InstancedMesh).isInstancedMesh) (o as InstancedMesh).count = Math.max(1, (o as InstancedMesh).count);
   });
+  const { cinema } = stage.pipeline;
+  if (cinema) cinema.warm = true;
   stage.render(camera, 0);
+  if (cinema) cinema.warm = false;
   for (const { o, visible, culled, count } of changed) {
     o.visible = visible;
     o.frustumCulled = culled;
