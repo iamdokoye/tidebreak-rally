@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { config } from '../src/config';
 import { seeded } from '../src/core/math';
 import { entrant, HostGame } from '../src/net/games';
 import { cleanPlayer } from '../src/net/protocol';
@@ -60,7 +61,7 @@ describe('tuning', () => {
 
   it('charges more for speed and for the last two levels, and gives no profit back', () => {
     const plain = at('skipper');
-    expect(nextPrice(plain, STOCK, 'speed')).toBe(3);
+    expect(nextPrice(plain, STOCK, 'speed')).toBe(2);
     expect(nextPrice(plain, STOCK, 'boost')).toBe(1);
     expect(nextPrice(at('hopper'), STOCK, 'boost')).toBe(2);
     expect(nextPrice(at('mantis'), STOCK, 'boost')).toBe(0);
@@ -88,7 +89,9 @@ describe('tuning', () => {
       return c.speed;
     };
     expect(pace([0, 2, 0, 0, 0, -2], 1)).toBeGreaterThan(pace(STOCK, 1) * 1.08);
-    expect(pace([2, -3, 0, 0, -3, 0], 12)).toBeGreaterThan(pace(STOCK, 12) * 1.015);
+    // Speed bought with acceleration: quicker in the end, but a long time coming.
+    expect(pace([2, -3, 0, 0, -3, 0], 40)).toBeGreaterThan(pace(STOCK, 40) * 1.015);
+    expect(pace([2, -3, 0, 0, -3, 0], 5)).toBeLessThan(pace(STOCK, 5) * 0.95);
     const stunned = (id: string) => {
       const c = new Vehicle(flat, { ...BUGGIES[at(id)].stats });
       c.takeHit(1, 1);
@@ -112,6 +115,6 @@ describe('tuning', () => {
     // A tune sent by another browser does not get through.
     expect(entrant(cleanPlayer(me))).not.toHaveProperty('tune');
     const cheat = new Race(trackFor('coral'), [{ name: 'X', buggy: 0, driver: 0, player: 'x', tune: [3, 3, 3, 3, 3, 3] }], 1);
-    expect(cheat.racers[0].vehicle.stats).toEqual(BUGGIES[0].stats);
+    expect(cheat.racers[0].vehicle.stats).toEqual({ ...BUGGIES[0].stats, hop: BUGGIES[0].stats.hop * config.knockout.leap });
   });
 });

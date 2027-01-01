@@ -57,6 +57,8 @@ export class Loose {
   private pieces = new Set<Piece>();
   /** The cars have moved while nothing was loose, so they are put in place and not swept there. */
   private stale = true;
+  /** What a Tide surge can smash out of the way. */
+  private tough: { k: number; collider: ReturnType<World['createCollider']> }[] = [];
   private gone = false;
   private sea = { height: 0, pinch: 0 };
   private loading: Promise<void> | null = null;
@@ -102,7 +104,8 @@ export class Loose {
         const turn = Math.atan2(o.box.sin, o.box.cos);
         desc.setRotation({ x: 0, y: Math.sin(turn / 2), z: 0, w: Math.cos(turn / 2) });
       }
-      fixed(desc.setTranslation(o.x, base + half, o.z));
+      const collider = fixed(desc.setTranslation(o.x, base + half, o.z));
+      if (o.k !== undefined) this.tough.push({ k: o.k, collider });
     }
     this.setCars(this.count);
   }
@@ -158,6 +161,7 @@ export class Loose {
       if (car) body.setNextKinematicRotation(car.rotation);
     });
     this.stale = false;
+    for (const { k, collider } of this.tough) if (collider.isEnabled() === this.track.isDown(k)) collider.setEnabled(!collider.isEnabled());
     for (const piece of this.pieces) {
       const before = piece.age;
       piece.age += dt;
@@ -187,6 +191,7 @@ export class Loose {
     this.gone = true;
     this.pieces.clear();
     this.cars = [];
+    this.tough = [];
     this.world?.free();
     this.world = null;
   }

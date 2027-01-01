@@ -7,8 +7,11 @@ import { cleanPlayer, cleanSeat, decode, encodeInputs, encodeSnap, SEATS, type L
 
 /** No I, L or O, which are easy to misread. */
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
-const PREFIX = 'tidebreak-rally-12-';
-const TIMEOUT = 5000;
+const PREFIX = 'tidebreak-rally-13-';
+/** Seconds of silence before a player counts as gone. */
+const TIMEOUT = 5;
+/** The same while the line itself is up: their page is only busy, as a phone is for many seconds while it loads a track. */
+const BUSY = 25;
 /** How long someone may take to connect before the lobby stops expecting them. */
 const PATIENCE = 15000;
 /** The matchmaker forgets a page it has not heard from for a minute. */
@@ -39,6 +42,23 @@ export async function iceServers(now = Date.now()): Promise<RTCIceServer[]> {
 }
 /** `?relayonly` on the dev server refuses every direct route, to prove the relay works. */
 const iceTransportPolicy = env.DEV && new URLSearchParams(location.search).has('relayonly') ? 'relay' : 'all';
+
+/**
+ * A timeout that stands still while this page is frozen, as loading does to it for seconds at a time. What arrived
+ * meanwhile is only read afterwards, so by the clock an answer that came at once would look too late.
+ */
+function awakeTimeout(run: () => void, ms: number) {
+  let last = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    ms -= Math.min(now - last, 200);
+    last = now;
+    if (ms > 0) return;
+    clearInterval(timer);
+    run();
+  }, 100);
+  return () => clearInterval(timer);
+}
 
 export const makeCode = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => LETTERS[n % LETTERS.length]).join('');
 export const cleanCode = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
@@ -73,11 +93,13 @@ class PeerLink implements Link {
   private live: RTCDataChannel | null = null;
   private closed = false;
   private heard = Date.now();
+  /** Seconds since then that this page was awake for. */
+  private silent = 0;
   private timer: number;
 
   constructor(private main: DataConnection) {
     main.on('data', (data) => {
-      this.heard = Date.now();
+      this.hear();
       const m = data as Message;
       if (m && typeof m === 'object' && typeof m.t === 'string' && m.t !== 'ping') this.onMessage(m);
     });
@@ -87,14 +109,20 @@ class PeerLink implements Link {
     this.live = main.peerConnection.createDataChannel('live', { negotiated: true, id: 100, ordered: false, maxRetransmits: 0 });
     this.live.binaryType = 'arraybuffer';
     this.live.onmessage = ({ data }) => {
-      this.heard = Date.now();
+      this.hear();
       const m = data instanceof ArrayBuffer ? decode(data) : null;
       if (m) this.onMessage(m);
     };
     this.timer = window.setInterval(() => {
       this.send({ t: 'ping' });
-      if (Date.now() - this.heard > TIMEOUT) this.end();
+      const up = ['connected', 'completed'].includes(main.peerConnection?.iceConnectionState);
+      if (++this.silent > (up ? BUSY : TIMEOUT)) this.end();
     }, 1000);
+  }
+
+  private hear() {
+    this.heard = Date.now();
+    this.silent = 0;
   }
 
   /** Heard from in the last moments. */
@@ -151,14 +179,14 @@ const connectPeer = async (id?: string, key: string = crypto.randomUUID()) => {
   return new Promise<Peer>((resolve, reject) => {
     const peer = id ? new Peer(id, options) : new Peer(options);
     const failed = (e: { type?: string }) => {
-      clearTimeout(timer);
+      stop();
       peer.destroy();
       reject(e);
     };
-    const timer = setTimeout(() => failed({ type: 'network' }), 8000);
+    const stop = awakeTimeout(() => failed({ type: 'network' }), 8000);
     peer.once('error', failed);
     peer.once('open', () => {
-      clearTimeout(timer);
+      stop();
       // From here on an error is a hiccup to recover from. Left in place, this would close the room at the first one.
       peer.off('error', failed);
       resolve(peer);
@@ -456,14 +484,13 @@ export class GuestRoom {
     try {
       peer = await openPeer();
       const room = new GuestRoom(code, peer, me, events);
-      const start = Date.now();
-      for (;;) {
+      for (let tries = 1; ; tries++) {
         try {
           await room.connect();
           return room;
         } catch (e) {
           // The host may be in another app, sending the code. They are findable again once they look back.
-          if ((e as { type?: string }).type !== 'peer-unavailable' || Date.now() - start > 18000) throw e;
+          if ((e as { type?: string }).type !== 'peer-unavailable' || tries === 5) throw e;
           onTry(`Waiting for the host of ${code}…`);
           await new Promise((r) => setTimeout(r, 2000));
         }
@@ -482,11 +509,12 @@ export class GuestRoom {
       let settled = false;
       const settle = () => {
         settled = true;
-        clearTimeout(timer);
+        stop();
         peer.off('error', fail);
       };
       const fail = (e: { type?: string }) => {
-        if (settled) return;
+        // One address the browser cannot use is no reason to stop: there are others, and the timeout for when none works.
+        if (settled || e.type === 'webrtc') return;
         settle();
         // The host answered, so it is the way between the two networks that failed.
         const answered = !!main.peerConnection?.remoteDescription;
@@ -495,8 +523,8 @@ export class GuestRoom {
       };
       const late = () => fail({ type: 'peer-unavailable' });
       // A host who is there answers in a moment; finding a way between the networks can take longer.
-      let timer = setTimeout(() => {
-        if (main.peerConnection?.remoteDescription) timer = setTimeout(late, 8000);
+      let stop = awakeTimeout(() => {
+        if (main.peerConnection?.remoteDescription) stop = awakeTimeout(late, 10000);
         else late();
       }, 4000);
       peer.on('error', fail);

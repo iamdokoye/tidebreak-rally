@@ -60,7 +60,7 @@ export class Hud {
       </div>
       <dl class="keys" data-part="keys">
         <dt>W A S D / arrows</dt><dd>Drive</dd>
-        <dt>Space, held</dt><dd>Drift. Steer to swing it side to side</dd>
+        <dt>Space, held</dt><dd>Drift. Steer in to tighten it, out to widen or switch sides</dd>
         <dt>Shift, held</dt><dd>Boost</dd>
         <dt>C</dt><dd>Hop</dd>
         <dt>E</dt><dd>Fire item ahead</dd>
@@ -144,7 +144,7 @@ export class Hud {
     this.text(p.suffix, ordinal(racer.place).replace(/\d+/, ''));
     this.showOrder(race, me);
     this.root.classList.toggle('alone', race.racers.length === 1);
-    this.text(p.lap, race.laps === Infinity ? `${race.racers.filter((r) => !r.out).length} left` : `Lap ${race.lapOf(racer)}/${race.laps}`);
+    this.text(p.lap, `Lap ${race.lapOf(racer)}/${race.laps}`);
     if (this.run) {
       this.text(p.goalCount, this.run.reading);
       p.goal.classList.toggle('met', this.run.met && this.run.stage.goal.kind !== 'place' && this.run.stage.goal.kind !== 'clean' && this.run.stage.goal.kind !== 'time');
@@ -154,15 +154,6 @@ export class Hud {
       this.text(p.goalCount, d === null ? '' : `${d <= 0 ? '' : '+'}${d.toFixed(2)} s`);
       p.goal.classList.toggle('met', d !== null && d <= 0);
       p.goal.classList.toggle('lost', d !== null && d > 0);
-    }
-    if (race.knockout) {
-      // Last place only matters once nobody has been knocked out for a while.
-      const left = Math.ceil(race.nextOut - Math.max(0, race.clock));
-      const soon = left <= 12 && !racer.finished;
-      p.goal.hidden = false;
-      p.goal.classList.toggle('urgent', soon);
-      this.text(p.goalText, soon ? `${racer.place === race.racers.filter((r) => !r.out).length ? 'You are last. Out' : 'Last car out'} in` : 'Knockouts');
-      this.text(p.goalCount, soon ? `${Math.max(0, left)} s` : String(racer.knocks));
     }
     this.text(p.time, formatTime(racer.finished ? racer.time || racer.out : Math.max(0, race.clock)));
     this.text(p.speed, String(Math.round(Math.hypot(vehicle.forwardSpeed, vehicle.sideSpeed) * 3.6)));
@@ -199,7 +190,7 @@ export class Hud {
     this.sinceMap += dt;
     if (this.sinceMap > 0.066) {
       this.sinceMap = 0;
-      this.map.draw(race, me);
+      this.map.draw(race, me, !!this.run);
     }
   }
 

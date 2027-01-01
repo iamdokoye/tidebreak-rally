@@ -18,9 +18,9 @@ export const STOCK: Tune = STATS.map(() => 0);
 export const REACH = 3;
 /** Getting to this level or above costs double. */
 export const STEEP = 9;
-/** How far one step moves the bar, and what it costs. Top speed is worth far more than anything else on every lap, so it is dearer and moves less. */
+/** How far one step moves the bar, and what it costs. Top speed helps on every straight, so a step moves less and costs two points: about what the same points taken from another stat lose (see `weak` in `config.ts`). */
 export const STEP: Record<Stat, { size: number; price: number }> = {
-  speed: { size: 0.5, price: 3 }, accel: { size: 1, price: 1 }, boost: { size: 1, price: 1 },
+  speed: { size: 0.5, price: 2 }, accel: { size: 1, price: 1 }, boost: { size: 1, price: 1 },
   grip: { size: 1, price: 1 }, drift: { size: 1, price: 1 }, weight: { size: 1, price: 1 },
 };
 

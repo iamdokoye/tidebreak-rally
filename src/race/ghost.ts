@@ -1,11 +1,12 @@
 import { angleDelta, lerp } from '../core/math';
 import type { MapId } from '../track/maps';
+import { routeKey } from '../track/routes';
 import type { Racer } from './race';
 
 /** Seconds between saved ghost samples (10 Hz). */
 export const GHOST_STEP = 0.1;
 const STRIDE = 5; // [x, y, z, yaw, progress]
-const KEY = (map: MapId) => `tidebreak.ghost.${map}`;
+const KEY = (map: MapId) => `tidebreak.ghost.${routeKey(map)}`;
 
 export interface GhostRun {
   time: number;

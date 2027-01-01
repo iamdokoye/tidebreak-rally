@@ -35,7 +35,7 @@ describe('the grid behind the lobby', () => {
 describe('Coral Run', () => {
   it('has its sections in order and about 85 seconds of road', () => {
     const order = track.main.section.filter((s, i, all) => s !== all[i - 1]);
-    expect(order).toEqual(['beach', 'village', 'grove', 'tunnel', 'boardwalk', 'jump', 'landing', 'cave', 'gorge', 'climb', 'summit', 'bridge', 'descent', 'beach']);
+    expect(order).toEqual(['beach', 'village', 'climb', 'tunnel', 'point', 'summit', 'crest', 'bridge', 'grove', 'surf', 'jump', 'landing', 'boardwalk', 'cave', 'gorge', 'beach']);
     expect(track.shortcuts).toHaveLength(3);
     expect(Math.max(...track.main.half) / Math.min(...track.main.half)).toBeGreaterThan(1.5);
     expect(Math.max(...track.main.bank)).toBeGreaterThan(0.05);
@@ -86,7 +86,7 @@ describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')], ['Emberf
   it('lets a car drive through small things, for a little speed each, and stands them up again', () => {
     const tried = new Set<string>();
     for (const [k, b] of track.breakables.entries()) {
-      if (tried.has(b.kind) || b.kind.startsWith('fan')) continue;
+      if (tried.has(b.kind) || b.kind.startsWith('fan') || b.tough) continue;
       const race = new Race(track, fillGrid([{ name: 'Me', buggy: 0, driver: 0, player: 'me' }], 3), 3);
       const { vehicle, id } = race.racers.find((r) => r.player)!;
       race.clock = 10;
@@ -151,11 +151,18 @@ describe.each([['Coral Run', track], ['Lantern Bay', trackFor('city')], ['Emberf
   });
 
   it('makes every shortcut shorter than the road they skip', () => {
-    for (const cut of track.shortcuts) expect(cut.ribbon.length).toBeLessThan((cut.toS - cut.fromS) * 0.85);
+    for (const [k, cut] of track.shortcuts.entries()) if (!track.layout.shortcuts[k].detour) expect(cut.ribbon.length).toBeLessThan((cut.toS - cut.fromS) * 0.85);
   });
 
   it('keeps every building, lamp and palm off the road', () => {
     for (const b of track.buildings) {
+      if (b.kind === 3) {
+        // The road runs over this one's roof.
+        const under = track.poseAt(track.locate(b.x, 1000, b.z).s).y - b.y - b.height;
+        expect(under).toBeGreaterThan(0.3);
+        expect(under).toBeLessThan(4);
+        continue;
+      }
       for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]]) {
         const [x, z] = [u * b.hx, v * b.hz];
         const c = Math.cos(b.turn);
@@ -227,6 +234,20 @@ describe('a whole race', () => {
     race.step(DT, new Map([['me', noInput()]]));
     expect(me.vehicle.s > track.length - 60 || me.vehicle.s < 60).toBe(true);
     expect(race.lapOf(me)).toBe(1);
+  });
+
+  it('puts back anyone who falls onto an earlier part of the lap, instead of counting it as a short one', () => {
+    const race = newRace();
+    race.phase = 'racing';
+    race.clock = 100;
+    const me = race.racers.at(-1)!;
+    const [bridge, gorge] = ['bridge', 'gorge'].map((name) => track.main.section.indexOf(name) * track.main.step + 20);
+    me.progress = track.length + bridge;
+    me.vehicle.reset(track.poseAt(gorge));
+    race.step(DT, new Map([['me', noInput()]]));
+    expect(Math.abs(me.vehicle.s - bridge)).toBeLessThan(60);
+    expect(race.lapOf(me)).toBe(2);
+    expect(me.bestLap).toBe(0);
   });
 });
 

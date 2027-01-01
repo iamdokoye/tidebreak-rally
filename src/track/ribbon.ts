@@ -38,7 +38,10 @@ export interface Gap {
   z: number;
   ramp: number;
   rampHeight: number;
+  /** Metres to the landing. */
   length: number;
+  /** A bump instead of a hole: the road carries on under the jump, sloping back down over `length`. */
+  solid?: boolean;
 }
 
 /** Where a point is relative to a road. */
@@ -83,6 +86,8 @@ export class Ribbon {
   readonly section: string[] = [];
   readonly surface: Surface[] = [];
   readonly gaps: { ramp: number; from: number; to: number }[] = [];
+  /** Bumps to jump off, by the sample at the top of each. */
+  readonly hops: number[] = [];
   readonly step: number;
 
   constructor(nodes: Node[], styles: Record<string, SectionStyle>, gaps: Gap[], readonly closed: boolean, bankScale = 4) {
@@ -145,6 +150,11 @@ export class Ribbon {
       const from = lip - Math.round(g.ramp / this.step);
       const to = lip + Math.round(g.length / this.step);
       for (let i = from; i <= lip; i++) this.y[this.wrap(i)] += g.rampHeight * ((i - from) / (lip - from)) ** 2;
+      if (g.solid) {
+        for (let i = lip + 1; i < to; i++) this.y[this.wrap(i)] += g.rampHeight * (1 - (i - lip) / (to - lip));
+        this.hops.push(lip);
+        continue;
+      }
       for (let i = lip + 1; i < to; i++) this.gap[this.wrap(i)] = 1;
       for (let i = from; i <= to; i++) this.bank[this.wrap(i)] = 0;
       this.gaps.push({ ramp: from, from: lip, to });

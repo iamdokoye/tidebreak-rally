@@ -14,7 +14,7 @@ import { glows, lamp, showRelief, toy, wind } from './materials';
 import { color, palette } from './palette';
 import * as props from './props';
 import type { Quality } from './quality';
-import { createBones, createEdges, createStreetLines, Crabs, STANDS, Tide } from './roadside';
+import { createBones, createSurf, createEdges, createStreetLines, Crabs, STANDS, Tide } from './roadside';
 import { blobTexture } from './textures';
 import { Cover } from './cover';
 import { mirrored } from './mirror';
@@ -42,6 +42,8 @@ export class Scenery {
   readonly contacts: ContactShadows;
   private water: Water;
   private fields: props.PropField[] = [];
+  /** Street lamps: their posts and their lit heads. */
+  private lamps: InstancedMesh[] = [];
   private buoys: Buoy[] = [];
   private buoyMeshes: InstancedMesh[];
   private buoyTints = [palette.coral, palette.cyan].map((c) => color(c).multiplyScalar(1.8));
@@ -72,7 +74,9 @@ export class Scenery {
     this.water = new Water(track, theme);
     this.group.add(this.water.mesh, createLand(track, theme), createRoads(track, lights, theme));
     if (city) {
-      this.group.add(createCity(track), createMarkings(track.main), createBarriers(track.main));
+      const { group, lamps } = createCity(track);
+      this.lamps = lamps;
+      this.group.add(group, createMarkings(track.main), createBarriers(track.main));
       const [a, b] = this.span('tunnel');
       this.group.add(createShell(track, a, b + 1, { height: 8.6, thick: 3, tint: '#8f857c', inner: '#cfc4b6', lights, sealed: true, smooth: true, solid: () => true }));
     } else if (volcano) {
@@ -89,10 +93,11 @@ export class Scenery {
       this.addDome();
     }
     this.group.add(createEdges(track, theme), createStreetLines(track));
-    if (!city && !volcano && !frost) this.group.add(createBones(track, Math.round(track.find(-352, 206) / track.main.step), 7, 5));
+    if (!city && !volcano && !frost) this.group.add(createBones(track, Math.round(track.find(118, -212) / track.main.step), 7, 5), createSurf(track, ...this.span('surf'), theme));
     if (track.movers.length) this.group.add((this.moving = volcano || frost ? new Weights(track) : new Crabs(track)).group);
     this.tides = (track.layout.tides ?? []).map((t) => new Tide(track, t.shortcut, theme));
     for (const tide of this.tides) this.group.add(tide.group);
+    // In the city the ramps stand out on their own.
     this.addStructures();
     this.addBackground();
     this.loose = new Loose(track, theme.water.swell);
@@ -146,10 +151,11 @@ export class Scenery {
       if (name in BREAKS) this.wrecks.model(name, f.near.geometry, f.near.material as Material);
     }
     const palms = field(track.palms, props.palm(true), props.palm(false), 0.022);
-    field(track.rocks, props.rock(true, theme.stone[2]), props.rock(false, theme.stone[2]), 0, {}, 1.3);
-    field(track.huts, props.hut(), null);
+    const rocks = field(track.rocks, props.rock(true, theme.stone[2]), props.rock(false, theme.stone[2]), 0, {}, 1.3);
+    const huts = field(track.huts, props.hut(), null);
     const crates = field(track.crates, props.crate(), null, 0, { reach: 180 });
-    this.wrecks.model('palm', palms.near.geometry, palms.near.material as Material);
+    for (const [kind, { near }] of Object.entries({ palm: palms, trunk: palms, rock: rocks, hut: huts })) this.wrecks.model(kind, near.geometry, near.material as Material);
+    if (this.lamps.length) this.wrecks.model('lamp', this.lamps[0].geometry, this.lamps[0].material as Material);
     this.wrecks.model('crate', crates.near.geometry, crates.near.material as Material);
     field(beside.grass, props.grass(), null, 0.16, { reach: 75, shadow: false });
     field(beside.shell, props.shell(), null, 0, { reach: 55, shadow: false });
@@ -223,7 +229,18 @@ export class Scenery {
     this.wrecks.smash(k, v, from);
     this.moving?.smash(k, v);
     this.contacts.stand(this.track.breakables[k].place, false);
+    this.showLamps();
     this.sinceSort = 1;
+  }
+
+  /** Only the lamps that have not been driven through. */
+  private showLamps() {
+    const { m, q, p, one } = scratch;
+    for (const mesh of this.lamps) {
+      this.track.lamps.forEach((l, i) => mesh.setMatrixAt(i, m.compose(p.set(l.x, l.y, l.z), q.setFromAxisAngle(UP, l.turn), one.setScalar(this.wrecks.hidden.has(l) ? 0 : 1))));
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    one.setScalar(1);
   }
 
   /** The light has changed; what reflects it has to know. */
@@ -237,6 +254,7 @@ export class Scenery {
     if (breakage && this.wrecks.update(dt, breakage)) {
       this.sinceSort = 1;
       this.contacts.refresh(this.wrecks.hidden);
+      this.showLamps();
     }
     this.moving?.update(camera, this.quality.far, dt, breakage);
     for (const tide of this.tides) tide.update(time);
@@ -380,12 +398,12 @@ export class Scenery {
   private addRock(lights: CaveLight[]) {
     const { track } = this;
     const [a, b] = this.span('tunnel');
-    // Three arches with open sky between them, and windows out to sea.
+    // Two arches with open sky between them, and windows out to sea.
     this.group.add(
       createShell(track, a - 1, b + 2, {
         height: 9, thick: 3.6, tint: palette.rock, inner: '#d79a6c', lights: [], sealed: false,
         solid: (r, j) => {
-          const third = Math.floor((b - a) / 2 / 3);
+          const third = Math.floor((b - a) / 2 / 2);
           const into = r % third;
           const roof = into > 5;
           const low = j < 3 || j >= SEGMENTS - 3;
@@ -453,7 +471,7 @@ export class Scenery {
       }
     }
     const [from] = this.span('boardwalk');
-    const rails = city ? [] : volcano ? [...this.runs('crater'), ...this.runs('span')] : frost ? [...this.runs('ridge'), ...this.runs('span')] : [this.span('boardwalk'), this.span('bridge')];
+    const rails = city ? [] : volcano ? this.runs('crater') : frost ? [] : [this.span('boardwalk'), this.span('bridge')];
     for (const [from, to] of rails) for (const side of [-1, 1]) {
       for (const h of [0.55, 1.05]) {
         const line: [number, number, number][] = [];
@@ -482,24 +500,22 @@ export class Scenery {
     };
     gate(0, palette.coral, 8.5);
     if (city) {
-      const lip = m.gaps[0].from;
-      for (const back of [6, 34, 62]) gate(lip - back, back === 34 ? palette.cyan : palette.coral, 8.5);
-      for (const [x, z] of [[-196, -208], [-242, -160], [-260, 110], [140, 210], [-120, 217]]) gate(Math.round(track.find(x, z) / m.step), x < -200 ? palette.cyan : palette.coral, 8.5);
+      m.gaps.forEach((g, k) => gate(g.from - 2, k % 2 ? palette.cyan : palette.coral, 8.5));
+      for (const [x, z] of [[100, 214], [160, -170], [-150, -228], [-250, 98], [-250, 140]]) gate(Math.round(track.find(x, z) / m.step), x < -200 ? palette.cyan : palette.coral, 8.5);
     } else if (volcano) {
       const lip = m.gaps[0].from;
-      for (const i of [lip - 40, lip, ...this.span('span')]) gate(i, palette.coral, 9);
-      for (const [x, z] of [[-196, 232], [-40, 92], [226, 72], [-86, -204], [192, 178]]) gate(Math.round(track.find(x, z) / m.step), palette.gold);
+      for (const i of [lip - 56, lip - 28, lip, m.gaps[0].to + 6]) gate(i, palette.coral, 9);
+      for (const [x, z] of [[-196, 238], [200, 146], [130, 106], [150, 64], [-251, 165]]) gate(Math.round(track.find(x, z) / m.step), palette.gold);
     } else if (frost) {
-      const lip = m.gaps[0].from;
-      for (const i of [lip - 36, lip, ...this.span('span')]) gate(i, palette.cyan, 9);
-      for (const [x, z] of [[-138, 228], [-242, 24], [116, 94], [-76, -204], [158, 144]]) gate(Math.round(track.find(x, z) / m.step), palette.cyan);
+      // One over each bump, like the gates of a ski run, and a few on the bends.
+      m.hops.forEach((i, k) => gate(i, k % 2 ? palette.cyan : palette.coral, 9));
+      for (const [x, z] of [[212, -181], [250, 92], [-20, 214], [-304, 84], [-150, -146]]) gate(Math.round(track.find(x, z) / m.step), palette.cyan);
     } else {
       const [jumpFrom] = this.span('jump');
       for (const i of [from + 6, from + 28, from + 50, jumpFrom + 4]) gate(i, i === jumpFrom + 4 ? palette.coral : palette.cyan);
       const over = this.span('bridge');
       for (const i of over) gate(i, palette.coral, 9);
-      const sprint = this.span('descent');
-      for (const f of [0.34, 0.86]) gate(Math.round(sprint[0] + (sprint[1] - sprint[0]) * f), f === 0.62 ? palette.cyan : palette.coral);
+      for (const [x, z] of [[124, 150], [-232, 92]]) gate(Math.round(track.find(x, z) / m.step), palette.coral);
     }
 
     // Start line: chequers on the ground and the name overhead.
@@ -524,13 +540,31 @@ export class Scenery {
       if (v) for (const x of [-w * 0.35, w * 0.35]) solid.push(paint(new CylinderGeometry(0.13, 0.13, y + 0.6, 8).translate(p.x + Math.cos(p.heading) * x, base + y / 2 - 0.3, p.z - Math.sin(p.heading) * x), palette.trunk));
     };
     board('TIDEBREAK RALLY', 0.2, 0, 9.5, 12, 2.1, '#e8543f');
-    for (const cut of track.shortcuts) {
-      const k = Math.round(cut.fromS / m.step);
-      const side = Math.sign((cut.ribbon.x[12] - m.x[m.wrap(k)]) * -m.dz[m.wrap(k)] + (cut.ribbon.z[12] - m.z[m.wrap(k)]) * m.dx[m.wrap(k)]);
-      const at = m.wrap(Math.round((cut.fromS - 14) / m.step));
-      const rise = m.rise[side > 0 ? 1 : 0][at];
-      // On top of a wall or cliff if there is one, otherwise beside the road.
-      board(cut.name.toUpperCase(), cut.fromS - 14, side * (m.half[at] + (rise ? 0.9 : 3.4)), rise ? 1.6 : 3.1, 4.6, 1.1, '#1d8f8c', rise ? m.y[at] + rise : undefined);
+    // Arrows round the outside of every bend too tight to take without drifting, facing whoever is coming.
+    for (let i = 0; i < m.count; i++) {
+      const way = Math.sign(m.curvature[i]);
+      let end = i;
+      let turned = 0;
+      while (end < m.count && m.curvature[end] * way > 1 / 60) turned += Math.abs(m.curvature[end++]) * m.step;
+      if (turned > 0.9) {
+        for (const share of [0.35, 0.6, 0.85]) {
+          const k = Math.round(i + (end - i) * share);
+          // As seen from a little way back along the road.
+          const from = m.wrap(k - 14);
+          const v = -way * (m.half[k] + (m.walls[k] ? 0.9 : 2.6));
+          const [x, z] = [m.x[k] - m.dz[k] * v, m.z[k] + m.dx[k] * v];
+          if (m.roof[k] || track.locate(x, 1000, z).beyond < 0.5) continue;
+          const y = (m.pier[k] ? m.y[k] : track.heightAt(x, z)) + (m.rise[way > 0 ? 0 : 1][k] || (m.walls[k] ? 1 : 0));
+          const turn = Math.atan2(m.x[from] - x, m.z[from] - z);
+          const mesh = new Mesh(new PlaneGeometry(3.4, 1.5), props.sign(way > 0 ? '>>>' : '<<<', 3.4, 1.5, '#e8543f'));
+          mesh.position.set(x + Math.sin(turn) * 0.16, y + 1.7, z + Math.cos(turn) * 0.16);
+          mesh.rotation.y = turn;
+          this.group.add(mesh);
+          solid.push(paint(new RoundedBoxGeometry(3.8, 1.9, 0.25, 2, 0.1).rotateY(turn).translate(x, y + 1.7, z), palette.white));
+          for (const leg of [-1.2, 1.2]) solid.push(paint(new CylinderGeometry(0.09, 0.09, 1.6, 6).translate(x + Math.cos(turn) * leg, y + 0.4, z - Math.sin(turn) * leg), palette.metal));
+        }
+      }
+      i = Math.max(i, end);
     }
     this.solid(merge(solid), { roughness: 0.5 });
     this.group.add(glows(new Mesh(merge(light), new MeshBasicMaterial({ vertexColors: true }))));
@@ -634,7 +668,7 @@ export class Scenery {
     const glass = new Mesh(new SphereGeometry(16.3, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.88, 1), toy({ vertexColors: false, color: '#8fdcd8', transparent: true, opacity: 0.34, roughness: 0.08, side: DoubleSide }));
     const core = glows(new Mesh(new SphereGeometry(1.8, 16, 12).translate(3, 8.8, -2), lamp(palette.cyan, 1.8)));
     for (const mesh of [domeMesh, glass, core]) {
-      mesh.position.set(40 * SIZE, -1.4, -150 * SIZE);
+      mesh.position.set(-52 * SIZE, -1.4, -156 * SIZE);
       mesh.scale.setScalar(1.25);
       mesh.rotation.z = 0.09;
     }

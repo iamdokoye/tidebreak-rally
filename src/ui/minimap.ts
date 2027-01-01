@@ -1,11 +1,14 @@
 import type { Race } from '../race/race';
 import { paintOf } from '../race/roster';
+import { MODES } from '../race/rules';
 import type { Track } from '../track/track';
 
 /** The track from above, with every racer on it. */
 export class Minimap {
   private context: CanvasRenderingContext2D;
   private road = document.createElement('canvas');
+  /** Dashed lines for the shortcuts, apart so that they can be left out. */
+  private cuts = document.createElement('canvas');
   private scale = 1;
   private left = 0;
   private top = 0;
@@ -25,11 +28,15 @@ export class Minimap {
     this.top = canvas.height / 2 - ((minZ + maxZ) / 2) * this.scale;
 
     // The road never changes, so draw it once.
-    this.road.width = canvas.width;
-    this.road.height = canvas.height;
-    const c = this.road.getContext('2d')!;
-    c.lineCap = c.lineJoin = 'round';
-    const line = (width: number, style: string, xs: Float32Array, zs: Float32Array, closed: boolean, dash: number[] = []) => {
+    const layer = (on: HTMLCanvasElement) => {
+      on.width = canvas.width;
+      on.height = canvas.height;
+      const context = on.getContext('2d')!;
+      context.lineCap = context.lineJoin = 'round';
+      return context;
+    };
+    const c = layer(this.road);
+    const line = (c: CanvasRenderingContext2D, width: number, style: string, xs: Float32Array, zs: Float32Array, closed: boolean, dash: number[] = []) => {
       c.beginPath();
       xs.forEach((px, i) => c.lineTo(this.left + px * this.scale, this.top + zs[i] * this.scale));
       if (closed) c.closePath();
@@ -38,9 +45,10 @@ export class Minimap {
       c.setLineDash(dash);
       c.stroke();
     };
-    for (const { ribbon } of track.shortcuts) line(5, 'rgb(46 230 240 / 0.8)', ribbon.x, ribbon.z, false, [4, 8]);
-    line(20, 'rgb(18 15 36 / 0.8)', x, z, true);
-    line(8, '#f6f3ff', x, z, true);
+    const under = layer(this.cuts);
+    for (const { ribbon } of track.shortcuts) line(under, 5, 'rgb(46 230 240 / 0.8)', ribbon.x, ribbon.z, false, [4, 8]);
+    line(c, 20, 'rgb(18 15 36 / 0.8)', x, z, true);
+    line(c, 8, '#f6f3ff', x, z, true);
     const start = track.poseAt(0);
     c.setLineDash([]);
     c.lineWidth = 6;
@@ -50,13 +58,15 @@ export class Minimap {
     c.stroke();
   }
 
-  draw(race: Race, me: number) {
+  draw(race: Race, me: number, stage = false) {
     const c = this.context;
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    // Shown on Easy, and with no computer drivers, but never in a championship stage. Otherwise they are yours to find: nothing on the track points them out.
+    if (!stage && (race.rules.level === 'easy' || !MODES[race.rules.mode].computers)) c.drawImage(this.cuts, 0, 0);
     c.drawImage(this.road, 0, 0);
     // The player last, so they are always on top.
     for (const r of [...race.racers.filter((o) => o.id !== me && !o.out && o.knockLeft <= 0), race.racers[me]]) {
-      if ((r.out && race.knockout) || r.knockLeft > 0) continue;
+      if (r.knockLeft > 0) continue;
       const { x, z } = r.vehicle.current.position;
       c.beginPath();
       c.arc(this.left + x * this.scale, this.top + z * this.scale, r.id === me ? 13 : r.player ? 11 : 8, 0, 7);

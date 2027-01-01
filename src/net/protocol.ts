@@ -63,9 +63,9 @@ const round = (v: number, places: number) => Math.round(v * places) / places;
 /** Up to three items as one number, a base-16 digit each. */
 const packItems = (items: Item[]) => items.reduce((n, item, i) => n + ITEMS.indexOf(item) * 16 ** i, 0);
 const unpackItems = (n: number) => [n % 16, Math.floor(n / 16) % 16, Math.floor(n / 256) % 16].filter((i) => i > 0 && i < ITEMS.length).map((i) => ITEMS[i]);
-export const packMeta = (r: Racer) => [r.progress, r.place, +r.finished, r.time, r.bestLap, packItems(r.items), r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks].map((v) => round(v, 1e3));
+export const packMeta = (r: Racer) => [r.progress, r.place, +r.finished, r.time, r.bestLap, packItems(r.items), r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks, r.knockLeft].map((v) => round(v, 1e3));
 export function applyMeta(r: Racer, m: number[]) {
-  [r.progress, r.place, , r.time, r.bestLap, , r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks] = m;
+  [r.progress, r.place, , r.time, r.bestLap, , r.itemDelay, r.shield, r.surge, r.out, r.by, r.knocks, r.knockLeft] = m;
   r.finished = m[2] === 1;
   r.items = unpackItems(m[5]);
 }
@@ -104,7 +104,7 @@ const CAR: Field[] = [
 ];
 /** Values only the owner needs, for replaying their own steps. */
 const PRIVATE = new Set([22, 26, 28, 43, 44, 45]);
-const META: Field[] = ['f', 'b', 'b', 'f', 'f', 1, REST, REST, REST, 'f', 'b', 'b'];
+const META: Field[] = ['f', 'b', 'b', 'f', 'f', 1, REST, REST, REST, 'f', 'b', 'b', REST];
 const THING: Field[] = [1, 'b', 'b', 'b', 'f', 'f', 'f', 2000, 100, 'b', 200, 100, 100, 100, 100, 'b', 100];
 const PHASES: Phase[] = ['countdown', 'racing', 'done'];
 

@@ -84,7 +84,8 @@ describe('the eight cars', () => {
       const all = BUGGIES.map((b) => measure(make(b.id)));
       return Math.max(...all) / Math.min(...all);
     };
-    const cruise = (car: Vehicle) => run(car, 12, input({ throttle: 1 }));
+    // Long enough for the slowest to get going.
+    const cruise = (car: Vehicle) => run(car, 30, input({ throttle: 1 }));
     expect(spread((car) => (cruise(car), car.speed))).toBeGreaterThan(1.13);
     expect(spread((car) => (run(car, 1, input({ throttle: 1 })), car.speed))).toBeGreaterThan(1.7);
     // Metres of road needed to come round, on the wheel alone and in a drift.

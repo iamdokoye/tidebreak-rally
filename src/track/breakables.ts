@@ -6,6 +6,8 @@ export interface Breakable {
   place: Place;
   radius: number;
   tall: number;
+  /** Stops every car that is not in a Tide surge. */
+  tough?: boolean;
   /** Set for something that walks about; `place` is then unused. */
   mover?: Mover;
 }
@@ -28,11 +30,21 @@ export const BREAKS: Record<string, { loss: number; back: number }> = {
   ingots: { loss: 0.09, back: 18 },
   coal: { loss: 0.14, back: 20 },
   snag: { loss: 0.12, back: 22 },
+  // Solid to anyone not in a Tide surge. Once smashed they stay down for the race, so nothing grows back under a car.
+  trunk: { loss: 0.2, back: Infinity },
+  pine: { loss: 0.2, back: Infinity },
+  lamp: { loss: 0.12, back: Infinity },
+  crystal: { loss: 0.22, back: Infinity },
+  rock: { loss: 0.28, back: Infinity },
+  columns: { loss: 0.28, back: Infinity },
+  hut: { loss: 0.3, back: Infinity },
   // People are never hit: they jump clear before a car gets there.
   fan0: { loss: 0, back: 5 },
   fan1: { loss: 0, back: 5 },
   fan2: { loss: 0, back: 5 },
 };
+/** The share of those losses that a car in a Tide surge still feels. */
+export const SURGE_LOSS = 0.15;
 /** People jump when a car will be this close to them within these many seconds. */
 export const NERVES = { room: 1.9, ahead: [0, 0.13, 0.26, 0.39] };
 

@@ -18,6 +18,8 @@ export interface Obstacle {
   top: number;
   /** A box instead of a cylinder: half width, half depth and the direction it faces. `radius` then reaches its corners. */
   box?: { x: number; z: number; cos: number; sin: number };
+  /** Its number among the breakables, if a Tide surge can smash it. */
+  k?: number;
 }
 
 export interface Place {
@@ -83,9 +85,10 @@ export interface Layout {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number; cell: number };
   styles: Record<string, SectionStyle>;
   nodes: Node[];
+  /** Jumps, over holes (`gapAt`) or bumps (`hopAt`). */
   gaps: Gap[];
   /** Quicker but riskier lines. Their ends sit inside the main road. */
-  shortcuts: { name: string; nodes: Node[]; gaps: Gap[] }[];
+  shortcuts: { name: string; nodes: Node[]; gaps: Gap[]; /** A longer, safer way round instead. */ detour?: true; /** Boost pads, in metres along it. */ pads?: number[] }[];
   /** Height of the land. `natural` follows the roads around it; `beyond` is metres past the main road's edge. */
   land: (x: number, z: number, natural: number, beyond: number, inside: boolean) => number;
   /** Boost pads: metres along the lap and to the right. The first pair before the main gap is what computer drivers line up with. */
@@ -107,12 +110,55 @@ export interface Layout {
 export const SIZE = 1.4;
 export const node = (x: number, z: number, y: number, half: number, section: string): Node => ({ x: x * SIZE, z: z * SIZE, y, half: half * 1.15, section });
 
+/** A point where the road changes, or a corner when it has a `turn`: the radius it is rounded off to, in the layout's scale. */
+export type Corner = [x: number, z: number, y: number, half: number, section: string, turn?: number];
+
+/** A closed road of straights and round corners, so each bend is exactly as tight as asked. */
+export function streets(corners: Corner[]): Node[] {
+  const n = corners.length;
+  const legs = corners.map(([x, z], i) => {
+    const [nx, nz] = corners[(i + 1) % n];
+    return { way: Math.atan2(nz - z, nx - x), long: Math.hypot(nx - x, nz - z) };
+  });
+  // How far each corner turns, and how much of the straight on either side it uses up.
+  const turns = corners.map(([, , , , , turn = 0], i) => {
+    const change = legs[i].way - legs[(i + n - 1) % n].way;
+    const bend = turn ? Math.atan2(Math.sin(change), Math.cos(change)) : 0;
+    return { bend, cut: turn * Math.tan(Math.abs(bend) / 2) };
+  });
+  const out: Node[] = [];
+  corners.forEach(([x, z, y, half, section, turn = 0], i) => {
+    const { bend, cut } = turns[i];
+    const before = (i + n - 1) % n;
+    const [a, b] = [legs[before].way, legs[i].way];
+    // What is left of each straight once both its corners have had their share. Below nothing, the road would double back on itself.
+    const spare = [legs[before].long - cut - turns[before].cut, legs[i].long - cut - turns[(i + 1) % n].cut];
+    if (Math.min(...spare) < 0) throw new Error(`No room for the corner at ${x}, ${z}`);
+    if (Math.abs(bend) < 0.02) return void out.push(node(x, z, y, half, section));
+    const put = (px: number, pz: number) => out.push(node(px, pz, y, half, section));
+    // A point on the straight either side, where there is room, keeps the curve from bulging into it.
+    const [lead, trail] = spare.map((room) => Math.min(10, turn / 2, room / 3));
+    if (lead > 1.5) put(x - Math.cos(a) * (cut + lead), z - Math.sin(a) * (cut + lead));
+    const side = Math.sign(bend);
+    const [cx, cz] = [x - Math.cos(a) * cut - Math.sin(a) * turn * side, z - Math.sin(a) * cut + Math.cos(a) * turn * side];
+    const steps = Math.max(2, Math.ceil(Math.abs(bend) / 0.45));
+    for (let k = 0; k <= steps; k++) {
+      const t = a + (bend * k) / steps;
+      put(cx + Math.sin(t) * turn * side, cz - Math.cos(t) * turn * side);
+    }
+    if (trail > 1.5) put(x + Math.cos(b) * (cut + trail), z + Math.sin(b) * (cut + trail));
+  });
+  return out;
+}
+
 /** Metres past the road's edge: how wide a wall's flat top is, and where the ground behind it meets the land. */
 const RIM = 1.2;
 const LEDGE = 9.5;
 
 /** `ramp` and `length` are real metres. */
 export const gapAt = (x: number, z: number, ramp: number, rampHeight: number, length: number): Gap => ({ x: x * SIZE, z: z * SIZE, ramp, rampHeight, length });
+/** A bump that throws a fast car into the air and lets a slow one roll over. */
+export const hopAt = (x: number, z: number, height: number, ramp = 14, length = 10): Gap => ({ ...gapAt(x, z, ramp, height, length), solid: true });
 
 export const smooth = (a: number, b: number, v: number) => {
   const k = clamp((v - a) / (b - a), 0, 1);
@@ -143,6 +189,8 @@ export class Track {
   readonly breakables: Breakable[] = [];
   /** Race time, for whatever moves or changes during a race. Kept by the race itself. */
   clock = 0;
+  /** Whether a breakable is down just now. Answered by the race. */
+  isDown: (k: number) => boolean = () => false;
   readonly buildings: Building[] = [];
   readonly lamps: Place[] = [];
   readonly pads: { x: number; y: number; z: number; heading: number; slope: number; s: number }[] = [];
@@ -342,9 +390,9 @@ export class Track {
   }
 
   /** How far the tide in a shortcut stands above its bed; negative while it is out. */
-  tideOver(shortcut: number): number {
+  tideOver(shortcut: number, clock = this.clock): number {
     const tide = this.layout.tides?.find((t) => t.shortcut === shortcut);
-    return tide ? -0.25 + 1.05 * Math.sin(((this.clock - tide.first) / tide.period) * Math.PI * 2) : -10;
+    return tide ? -0.25 + 1.05 * Math.sin(((clock - tide.first) / tide.period) * Math.PI * 2) : -10;
   }
 
   /** Lava runs downhill over the whole bed; water stands level. */
@@ -433,6 +481,7 @@ export class Track {
    */
   collide(x: number, z: number, radius: number, bottom: number, hit: (nx: number, nz: number, depth: number) => void) {
     for (const o of this.obstacleGrid.get(Math.floor(x / 16) * 4096 + Math.floor(z / 16)) ?? []) {
+      if (o.k !== undefined && this.isDown(o.k)) continue;
       const dx = x - o.x;
       const dz = z - o.z;
       const reach = radius + o.radius;
@@ -603,7 +652,7 @@ export class Track {
 
   clearOfThings(x: number, z: number, room: number) {
     return this.obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.radius + room)
-      && this.breakables.every(({ place, radius }) => Math.hypot(place.x - x, place.z - z) > radius + room);
+      && this.breakables.every(({ place, radius, tough }) => tough || Math.hypot(place.x - x, place.z - z) > radius + room);
   }
 
   /** Something a car knocks over instead of hitting. */
@@ -611,11 +660,18 @@ export class Track {
     this.breakables.push({ kind, place, radius, tall });
   }
 
+  /** Something that stops a car, unless it is in a Tide surge. `top` is the world height of its top. */
+  tough(kind: string, place: Place, radius: number, top: number) {
+    this.obstacles.push({ x: place.x, z: place.z, radius, top, k: this.breakables.length });
+    this.breakables.push({ kind, place, radius, tall: top - place.y, tough: true });
+  }
+
   /** Stand something somewhere. `solid` is its radius, for things a car can hit. Whether it gives way depends on its kind. */
   stand(kind: string, x: number, z: number, { y = this.heightAt(x, z), scale = 1, turn = 0, solid = 0, tall = 2 } = {}) {
     const place = { x, y, z, scale, turn };
     (this.stands[kind] ??= []).push(place);
-    if (kind in BREAKS) this.breakable(kind, place, (solid || 0.3) * scale, tall * scale);
+    if (BREAKS[kind]?.back === Infinity) this.tough(kind, place, solid * scale, y + tall * scale);
+    else if (kind in BREAKS) this.breakable(kind, place, (solid || 0.3) * scale, tall * scale);
     else if (solid) this.obstacles.push({ x, z, radius: solid * scale, top: y + tall * scale });
   }
 
@@ -630,6 +686,12 @@ export class Track {
       const p = this.poseAt(s, v);
       this.pads.push({ x: p.x, y: p.y, z: p.z, heading: p.heading, slope: m.sample(m.slope, s / m.step), s });
     }
+    this.shortcuts.forEach(({ ribbon: r, fromS, toS }, k) => {
+      for (const along of this.layout.shortcuts[k].pads ?? []) {
+        const i = Math.round(along / r.step);
+        this.pads.push({ x: r.x[i], y: r.y[i], z: r.z[i], heading: Math.atan2(-r.dx[i], -r.dz[i]), slope: r.slope[i], s: lerp(fromS, toS, along / r.length) });
+      }
+    });
     for (const at of this.layout.capsules) {
       const s = this.find(at[0], at[1]);
       const half = m.sample(m.half, s / m.step);

@@ -1,19 +1,19 @@
-import type { Rules } from '../race/rules';
 import { themes } from '../render/themes';
 import { MAPS, type MapId } from '../track/maps';
 
 const TIPS = [
   'Drift through corners to fill the boost dial, then hold boost to burn it.',
   'Jumps fill the boost dial too.',
+  'Hop onto a rival car to flatten it and put it out for a few seconds.',
+  'A shield saves you from one landing.',
   'Glowing capsules hold items. You can carry three at once.',
 ];
 const MAP_TIPS: Record<MapId, string[]> = {
-  coral: ['Mind the tide, and the crabs.'],
-  city: ['There is a highway over the rooftops and a tunnel under them.'],
-  ember: ['The lava channels open and close, so look before you turn in.'],
-  frost: ['Ice has little grip — hold your drift and cut across the frozen lake.'],
+  coral: ['Mind the tide, and the crabs.', 'The hairpin on the cliffs is walled. The jungle bends are not.', 'Save some boost for the surf.'],
+  city: ['Drift every street corner: they are too tight to steer round flat out.', 'Three gaps between the rooftops. Keep your speed up.'],
+  ember: ['The lava channels open and close, so look before you turn in.', 'The crater needs full speed. Too slow? Take the Rim Road round it.'],
+  frost: ['There is a hairpin right after the glacier, so slow down before you see daylight.', 'Ice has little grip, so hold one long drift round the lake.', 'There is a quicker way through a crack in the ice, but it is narrow and has a hole in it.'],
 };
-const KNOCKOUT = ['Hop onto a rival car to flatten and knock it out.', 'A shield saves you from one landing.', 'Lie low for too long and the car in last place drops out.'];
 
 /** What is behind the loading screen, and how far along it is. The artwork and layout live in `index.html`, so it shows before any script has arrived. */
 export class LoadingScreen {
@@ -30,7 +30,7 @@ export class LoadingScreen {
   }
 
   /** Back to the start line, for a load of this track. */
-  start(map: MapId, paint: string, mode?: Rules['mode']) {
+  start(map: MapId, paint: string) {
     const { root } = this;
     root.dataset.map = map;
     root.style.setProperty('--paint', paint);
@@ -40,7 +40,7 @@ export class LoadingScreen {
     }
     root.querySelector('h1')!.textContent = MAPS[map].name;
     this.status.textContent = themes[map].loading;
-    const tips = mode === 'knockout' ? KNOCKOUT : [...MAP_TIPS[map], ...TIPS];
+    const tips = [...MAP_TIPS[map], ...TIPS];
     root.querySelector('.tip')!.textContent = tips[this.turn++ % tips.length];
     // The car is put back at once instead of reversing there.
     root.classList.add('reset');

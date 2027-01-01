@@ -203,7 +203,7 @@ export class Sound {
       to(m.filter.frequency, 380 + speed * 1500 + load * 500);
       const { x, z } = car.current.position;
       const at = this.place(x, z, camera);
-      to(m.gain.gain, ((r.out && race.knockout) || r.knockLeft > 0 ? 0 : i === me ? 0.1 : 0.075 * at.near) * (0.45 + 0.35 * load + 0.35 * speed));
+      to(m.gain.gain, (r.knockLeft > 0 ? 0 : i === me ? 0.1 : 0.075 * at.near) * (0.45 + 0.35 * load + 0.35 * speed));
       to(m.pan.pan, i === me ? 0 : at.pan);
     });
     const speed = clamp(v.speed / config.engine.maxSpeed, 0, 1.4);

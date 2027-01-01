@@ -6,10 +6,10 @@ import { Track } from './track';
 
 /** Every map. A new one is a layout, a theme in `render/themes.ts`, and an entry here. */
 export const MAPS = {
-  coral: { name: 'Coral Run', blurb: 'Village streets, jungle, a sea cave and a road that climbs over itself. Mind the tide, and the crabs.', layout: coralRun },
-  city: { name: 'Lantern Bay', blurb: 'Harbour city at dusk. A highway over the rooftops, a tunnel and wet market streets.', layout: lanternBay },
-  ember: { name: 'Emberfall', blurb: 'Up a volcano, over the lava in its crater and back down across your own road. The lava channels open and close, so look before you turn in.', layout: emberfall },
-  frost: { name: 'Frosthollow', blurb: 'Frozen lake, glowing ice cave and ski village. Ice has little grip — hold your slides and watch the shortcut across the lake.', layout: frosthollow },
+  coral: { name: 'Coral Run', blurb: 'A hairpin on the sea cliffs, a twisting jungle road and a flat-out dash through the surf. Mind the tide, and the crabs.', layout: coralRun },
+  city: { name: 'Lantern Bay', blurb: 'Harbour city at dusk. Sharp street corners, jumps from roof to roof and a hairpin on the docks.', layout: lanternBay },
+  ember: { name: 'Emberfall', blurb: 'Four hairpins up a volcano, one huge leap over the lava in its crater, and a zigzag back down. The lava channels open and close, so look before you turn in.', layout: emberfall },
+  frost: { name: 'Frosthollow', blurb: 'Tight bends through the forest, the bumps of the ski run, one long slide round a frozen lake and three hairpins back up. There is a crack in the ice, if you dare.', layout: frosthollow },
 } as const;
 export type MapId = keyof typeof MAPS;
 

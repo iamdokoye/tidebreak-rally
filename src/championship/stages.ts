@@ -51,21 +51,21 @@ export const BOSS = 12;
 export const CHAPTERS: Chapter[] = [
   {
     map: 'coral',
-    boss: { name: 'Barnacle', title: 'Old Barnacle', threat: 'Drops wreckage in your path, and more of it every lap.', trick: 'scrap', buggy: 2, driver: 4, prize: 'Old Barnacle joins as a driver' },
+    boss: { name: 'Barnacle', title: 'Old Barnacle', threat: 'Drops wreckage in your path, and more of it every lap.', trick: 'scrap', buggy: 6, driver: 4, prize: 'Old Barnacle joins as a driver' },
     stages: [
       { name: 'First wave', goal: { kind: 'place' }, place: 5, laps: 2, level: 'easy' },
       { name: 'Light the tank', goal: { kind: 'boost', need: 3 }, laps: 2, level: 'easy' },
       { name: 'Loose sand', goal: { kind: 'drift', need: 8 }, laps: 2, level: 'easy', alt: true },
       { name: 'Troublemaker', goal: { kind: 'knock', need: 2 }, laps: 2, level: 'easy' },
-      { name: 'Against the tide', goal: { kind: 'time', need: 90 }, laps: 1, level: 'easy', alt: true },
+      { name: 'Against the tide', goal: { kind: 'time', need: 87 }, laps: 1, level: 'easy', alt: true },
       { name: 'Clean paint', goal: { kind: 'clean', need: 4 }, place: 4, laps: 2, level: 'easy', pace: 1.03 },
-      { name: 'Big air', goal: { kind: 'air', need: 2.5 }, laps: 3, level: 'easy', pace: 1.03, alt: true },
+      { name: 'Big air', goal: { kind: 'air', need: 3.5 }, laps: 3, level: 'easy', pace: 1.03, alt: true },
       { name: 'Last one out', goal: { kind: 'place' }, place: 4, laps: Infinity, dropEvery: 25, level: 'easy', pace: 1.05 },
       { name: 'Beach clearance', goal: { kind: 'smash', need: 10 }, laps: 2, level: 'easy', pace: 1.05, alt: true },
       { name: 'Marked car', goal: { kind: 'mark', need: 1 }, laps: 2, level: 'easy', pace: 1.06 },
       { name: 'Skimmers', goal: { kind: 'place' }, place: 3, laps: 2, level: 'easy', pace: 1.07, only: 'disc', alt: true },
       { name: 'King of the beach', goal: { kind: 'place' }, place: 1, laps: 3, level: 'easy', pace: 1.09 },
-      { name: 'Old Barnacle', goal: { kind: 'place' }, place: 1, laps: 3, level: 'medium', pace: 0.985 },
+      { name: 'Old Barnacle', goal: { kind: 'place' }, place: 1, laps: 3, level: 'medium', pace: 1 },
     ],
   },
   {
@@ -77,11 +77,11 @@ export const CHAPTERS: Chapter[] = [
       { name: 'Road rage', goal: { kind: 'knock', need: 4 }, laps: 2, level: 'easy', pace: 1.06 },
       { name: 'Night shift', goal: { kind: 'boost', need: 5 }, laps: 2, level: 'easy', pace: 1.06, alt: true },
       { name: 'Market day', goal: { kind: 'smash', need: 8 }, laps: 2, level: 'easy', pace: 1.07 },
-      { name: 'Last tram', goal: { kind: 'time', need: 80 }, laps: 1, level: 'easy', alt: true },
+      { name: 'Last tram', goal: { kind: 'time', need: 72 }, laps: 1, level: 'easy', alt: true },
       { name: 'Wanted', goal: { kind: 'mark', need: 2 }, laps: 3, level: 'easy', pace: 1.07 },
       { name: 'Lights out', goal: { kind: 'place' }, place: 3, laps: Infinity, dropEvery: 25, level: 'easy', pace: 1.05, alt: true },
       { name: 'Drone delivery', goal: { kind: 'place' }, place: 3, laps: 2, level: 'easy', pace: 1.09, only: 'drone' },
-      { name: 'Rooftop run', goal: { kind: 'air', need: 2.5 }, laps: 3, level: 'medium', pace: 0.95, alt: true },
+      { name: 'Rooftop run', goal: { kind: 'air', need: 7 }, laps: 3, level: 'medium', pace: 0.95, alt: true },
       { name: 'No scratches', goal: { kind: 'clean', need: 4 }, place: 3, laps: 2, level: 'easy', pace: 1.1 },
       { name: 'King of the bay', goal: { kind: 'place' }, place: 1, laps: 3, level: 'medium', pace: 0.94 },
       { name: 'Madame Volt', goal: { kind: 'place' }, place: 1, laps: 3, level: 'medium', pace: 0.942 },
@@ -93,9 +93,9 @@ export const CHAPTERS: Chapter[] = [
     stages: [
       { name: 'Hot start', goal: { kind: 'place' }, place: 4, laps: 2, level: 'medium', pace: 0.92 },
       { name: 'Bellows', goal: { kind: 'boost', need: 6 }, laps: 2, level: 'medium', pace: 0.92, alt: true },
-      { name: 'Over the crater', goal: { kind: 'air', need: 4 }, laps: 3, level: 'medium', pace: 0.93 },
+      { name: 'Over the crater', goal: { kind: 'air', need: 7 }, laps: 3, level: 'medium', pace: 0.93 },
       { name: 'Hammer and tongs', goal: { kind: 'knock', need: 5 }, laps: 3, level: 'medium', pace: 0.93, alt: true },
-      { name: 'Before it cools', goal: { kind: 'time', need: 82 }, laps: 1, level: 'medium' },
+      { name: 'Before it cools', goal: { kind: 'time', need: 76 }, laps: 1, level: 'medium' },
       { name: 'Scrap run', goal: { kind: 'smash', need: 12 }, place: 5, laps: 2, level: 'medium', pace: 0.94 },
       { name: 'Slow pour', goal: { kind: 'drift', need: 16 }, laps: 2, level: 'medium', pace: 0.94, alt: true },
       { name: 'Marked by fire', goal: { kind: 'mark', need: 2 }, laps: 3, level: 'medium', pace: 0.94 },
@@ -108,15 +108,15 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     map: 'frost',
-    boss: { name: 'Plough', title: 'The Plough', threat: 'Throws up blinding whiteouts and leaves snowdrifts in your path.', trick: 'snow', buggy: 2, driver: 7, paint: 11, prize: 'The Plough joins as a driver' },
+    boss: { name: 'Plough', title: 'The Plough', threat: 'Throws up blinding whiteouts and leaves snowdrifts in your path.', trick: 'snow', buggy: 5, driver: 7, paint: 11, prize: 'The Plough joins as a driver' },
     stages: [
       { name: 'First freeze', goal: { kind: 'place' }, place: 4, laps: 2, level: 'medium', pace: 0.94 },
-      { name: 'Thin ice', goal: { kind: 'drift', need: 18 }, laps: 2, level: 'medium', pace: 0.94, alt: true },
+      { name: 'Thin ice', goal: { kind: 'drift', need: 20 }, laps: 2, level: 'medium', pace: 0.94, alt: true },
       { name: 'Cold burn', goal: { kind: 'boost', need: 6 }, laps: 2, level: 'medium', pace: 0.95 },
       { name: 'Snowball fight', goal: { kind: 'knock', need: 5 }, laps: 3, level: 'medium', pace: 0.95, alt: true },
-      { name: 'Alpine sprint', goal: { kind: 'time', need: 84 }, laps: 1, level: 'medium' },
-      { name: 'Glacier leap', goal: { kind: 'air', need: 3.5 }, laps: 3, level: 'medium', pace: 0.96, alt: true },
-      { name: 'Long skate', goal: { kind: 'slide', need: 3 }, laps: 2, level: 'medium', pace: 0.96 },
+      { name: 'Alpine sprint', goal: { kind: 'time', need: 90 }, laps: 1, level: 'medium' },
+      { name: 'Bump run', goal: { kind: 'air', need: 10 }, laps: 3, level: 'medium', pace: 0.96, alt: true },
+      { name: 'Long skate', goal: { kind: 'slide', need: 3.5 }, laps: 2, level: 'medium', pace: 0.96 },
       { name: 'Frostbite', goal: { kind: 'place' }, place: 3, laps: 2, level: 'medium', pace: 0.97, only: 'frost', alt: true },
       { name: 'Lodge clearing', goal: { kind: 'smash', need: 10 }, place: 4, laps: 2, level: 'medium', pace: 0.97 },
       { name: 'Cold trail', goal: { kind: 'mark', need: 2 }, laps: 3, level: 'medium', pace: 0.98, alt: true },
@@ -185,7 +185,7 @@ export const trial = (need: number, stars: 2 | 3) => Math.round(need * (stars ==
 export function setup(chapter: Chapter, index: number): { rules: Rules; twist: Twist } {
   const { laps, level, pace, only, dropEvery, goal } = chapter.stages[index];
   const { boss } = chapter;
-  const twist: Twist = { laps, pace, only, dropEvery, knockout: true };
+  const twist: Twist = { laps, pace, only, dropEvery, truce: true };
   if (goal.kind === 'time') Object.assign(twist, { rivals: 0, bare: true });
   if (index === BOSS) {
     const entrant: Entrant = { name: boss.name, buggy: boss.buggy, driver: boss.driver, player: null, ...(boss.paint !== undefined && { paint: boss.paint }) };

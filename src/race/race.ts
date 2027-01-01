@@ -57,7 +57,7 @@ export interface Racer extends Entrant {
   finished: boolean;
   /** When they dropped out of the race, or 0. They also count as finished. */
   out: number;
-  /** Seconds left flattened before respawning (championship), or 0. */
+  /** Seconds left flattened before they are put back on the road, or 0. */
   knockLeft: number;
   /** Who landed on them, or -1. */
   by: number;
@@ -143,15 +143,12 @@ export class Race {
   nextDrop: number;
   /** The boss's tricks, in a race against one. */
   readonly boss: BossFight | null = null;
-  /** Landing on a car knocks it out, and the last one left wins. */
-  readonly knockout: boolean;
-  /** Landing on a car flattens and knocks it out (knockout mode and championship). */
+  /** Landing on a car flattens it and knocks it out for a few seconds. In every race except a time trial. */
   readonly stomps: boolean;
 
   constructor(readonly track: Track, entrants: Entrant[], seed: number, readonly rules: Rules = defaultRules(), readonly twist: Twist = {}) {
-    this.knockout = rules.mode === 'knockout';
-    this.stomps = this.knockout || !!twist.knockout;
-    this.laps = twist.laps ?? (this.knockout ? Infinity : dimensions.laps);
+    this.stomps = rules.mode !== 'trial';
+    this.laps = twist.laps ?? dimensions.laps;
     this.nextDrop = twist.dropEvery ? twist.dropEvery + 20 : Infinity;
     const random = seeded(seed);
     this.clock = this.now;
@@ -166,13 +163,14 @@ export class Race {
       };
     });
     this.breakage = new Breakage(track, (k, by, vehicle) => this.events.push(this.smashed(k, by, track.clock, vehicle)));
-    for (const { id, vehicle } of this.racers) vehicle.smash = () => this.breakage.touch(vehicle, id);
+    track.isDown = (k) => this.breakage.since(k) >= 0;
+    for (const racer of this.racers) racer.vehicle.smash = () => this.breakage.touch(racer.vehicle, racer.id, racer.surge > 0);
     if (this.stomps) {
       for (const racer of this.racers) racer.vehicle.stats.hop *= config.knockout.leap;
     }
     this.items = new ItemWorld(track, this.racers, (e) => this.events.push(e), random, (a, b) => this.friends(a, b), rules.mode === 'trial' ? { ...twist, bare: true } : twist);
     if (twist.trick) this.boss = new BossFight(twist.trick, this.racers[0], this.racers[1], this.items, this.length * this.laps, (type, n, racer) => this.say(type, n, racer));
-    this.ai = this.racers.map((r) => new AiDriver(track, r, random, r.player ? 'medium' : rules.level, this.racers, (a, b) => this.friends(a, b), this.knockout));
+    this.ai = this.racers.map((r) => new AiDriver(track, r, random, r.player ? 'medium' : rules.level, this.racers, (a, b) => this.friends(a, b), this.stomps && !twist.truce));
   }
 
   /** A boss has cut the lights: 0 to 1. */
@@ -183,13 +181,6 @@ export class Race {
   /** A boss has thrown up a blizzard whiteout: 0 to 1. */
   get whiteout() {
     return this.boss?.whiteout ?? 0;
-  }
-
-  /** When whoever is last drops out, unless someone is knocked out first. Worked out from what online players know too. */
-  get nextOut() {
-    if (!this.knockout) return this.nextDrop;
-    if (this.racers.filter((r) => !r.finished).length < 2) return Infinity;
-    return Math.max(config.knockout.grace, ...this.racers.map((r) => r.out)) + config.knockout.quiet;
   }
 
   /** Players on the same side: their items leave each other alone. */
@@ -216,7 +207,6 @@ export class Race {
     const held = this.phase === 'countdown';
     const humans = this.racers.filter((r) => r.player && !r.out).map((r) => r.progress);
     const leader = Math.max(...humans, -Infinity);
-    const nearest = (at: number) => humans.reduce((best, p) => (Math.abs(p - at) < Math.abs(best - at) ? p : best), leader);
 
     for (const racer of this.racers) {
       if (racer.knockLeft > 0) {
@@ -226,7 +216,7 @@ export class Race {
           racer.vehicle.respawn();
         } else continue;
       }
-      if (racer.out && (!racer.player || this.knockout)) continue;
+      if (racer.out && !racer.player) continue;
       const { vehicle } = racer;
       racer.itemDelay = Math.max(0, racer.itemDelay - dt);
       racer.shield = Math.max(0, racer.shield - dt);
@@ -234,7 +224,7 @@ export class Race {
       const human = racer.player !== null && !racer.finished ? inputs.get(racer.player) : undefined;
       const surging = racer.surge > 0 ? 1.24 : 1;
       if (racer.surge > 0) vehicle.boost.pad();
-      vehicle.stats.speed = racer.topSpeed * (human ? 1 : this.ai[racer.id].pace(leader === -Infinity ? racer.progress : this.knockout ? nearest(racer.progress) : leader) * (racer.player ? 1 : (this.twist.pace ?? 1))) * surging;
+      vehicle.stats.speed = racer.topSpeed * (human ? 1 : this.ai[racer.id].pace(leader === -Infinity ? racer.progress : leader) * (racer.player ? 1 : (this.twist.pace ?? 1))) * surging;
       const given = human ?? this.ai[racer.id].read(this.items.things, this.items.capsules, dt, held);
       const list = Array.isArray(given) ? given : [given];
       // Online, each of the player's own steps is played exactly once: none while they are late, two to catch up.
@@ -256,7 +246,7 @@ export class Race {
         if (this.racers[i].knockLeft > 0 || this.racers[j].knockLeft > 0) continue;
         if (this.stomps && (this.racers[i].out || this.racers[j].out || this.stomp(this.racers[i], this.racers[j]) || this.stomp(this.racers[j], this.racers[i]))) continue;
         // Someone hopping goes over the others instead of shoving them out from under the landing.
-        if (this.stomps && this.clock > config.knockout.grace && [this.racers[i], this.racers[j]].some(({ vehicle: v }) => v.hopped && v.groundedWheels === 0)) continue;
+        if (this.stomps && this.clock > config.knockout.grace && !this.friends(i, j) && [this.racers[i], this.racers[j]].some(({ vehicle: v }) => v.hopped && v.groundedWheels === 0)) continue;
         const force = collideVehicles(this.racers[i].vehicle, this.racers[j].vehicle);
         const p = this.racers[i].vehicle.current.position;
         if (force > 0) {
@@ -274,14 +264,13 @@ export class Race {
     if (!held) this.items.step(dt);
     this.rank();
     this.boss?.step(dt, this.phase === 'racing');
-    // The rest of a knockout is fought out even when every player is out of it.
-    if ((this.phase === 'racing' || this.knockout) && this.clock >= this.nextOut) this.dropLast();
+    if (this.phase === 'racing' && this.clock >= this.nextDrop) this.dropLast();
     this.checkOver();
   }
 
   /** One car coming down on another. The one on top bounces off; a shield takes the blow for the one underneath. */
   private stomp(top: Racer, under: Racer) {
-    if (this.clock < config.knockout.grace || under.knockLeft > 0 || !landedOn(top, under)) return false;
+    if (this.clock < config.knockout.grace || under.knockLeft > 0 || this.friends(top.id, under.id) || !landedOn(top, under)) return false;
     top.vehicle.bounce(config.knockout.bounce);
     if (under.surge > 0) {
       this.say('block', undefined, under);
@@ -295,16 +284,11 @@ export class Race {
     }
     top.knocks++;
     top.vehicle.boost.add(config.knockout.reward);
-    if (this.knockout) {
-      this.retire(under, top);
-      this.crown();
-    } else {
-      this.knockDown(under, top);
-    }
+    this.knockDown(under, top);
     return true;
   }
 
-  /** Flattened in championship mode: off the road for a few seconds, then respawned. */
+  /** Flattened: off the road for a few seconds, then respawned. */
   private knockDown(racer: Racer, by: Racer) {
     racer.knockLeft = config.knockout.respawn;
     racer.by = by.id;
@@ -319,20 +303,15 @@ export class Race {
     for (const thing of this.items.things) if (thing.target === racer.id) thing.target = -1;
   }
 
-  /** Out of the race. A computer's car leaves the track; a player's is driven on by the computer, or leaves too in a knockout. */
-  retire(racer: Racer, by?: Racer) {
+  /** Out of the race. A computer's car leaves the track; a player's is driven on by the computer. */
+  retire(racer: Racer) {
     if (racer.finished) return;
     racer.finished = true;
     racer.knockLeft = 0;
     racer.out = Math.max(this.clock, 0.01);
     racer.items.length = 0;
-    if (by) {
-      racer.by = by.id;
-      const { current, velocity } = racer.vehicle;
-      const { x, y, z } = current.position;
-      this.events.push({ type: 'knock', racer: racer.id, by: by.id, x, y, z, v: [Math.round(velocity.x), Math.round(velocity.z)] });
-    } else this.say('drop', racer.place, racer);
-    if (!racer.player || this.knockout) {
+    this.say('drop', racer.place, racer);
+    if (!racer.player) {
       const { current, previous, velocity } = racer.vehicle;
       velocity.setScalar(0);
       racer.vehicle.boost.cut();
@@ -373,8 +352,8 @@ export class Race {
     const { vehicle } = racer;
     const lap = Math.round((racer.progress - vehicle.s) / this.length);
     const now = lap * this.length + vehicle.s;
-    if (now - racer.progress > 260 * SIZE) {
-      // Jumped further than either shortcut allows: back to where the lap was left.
+    if (Math.abs(now - racer.progress) > 260 * SIZE) {
+      // Jumped further than any shortcut allows, or fell onto another part of the lap: back to where it was left.
       vehicle.safeS = ((racer.progress % this.length) + this.length) % this.length;
       vehicle.respawn();
       return;
@@ -406,8 +385,7 @@ export class Race {
     const humans = this.racers.filter((r) => r.player);
     const done = humans.filter((r) => r.finished);
     if (done.length > 0 && this.firstHumanDone === 0) this.firstHumanDone = this.clock;
-    // A knockout always ends by itself, so nobody is cut short.
-    const waitedEnough = !this.knockout && this.firstHumanDone > 0 && this.clock > this.firstHumanDone + 45;
+    const waitedEnough = this.firstHumanDone > 0 && this.clock > this.firstHumanDone + 45;
     if (humans.length > 0 && (done.length === humans.length || waitedEnough)) this.phase = 'done';
   }
 

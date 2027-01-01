@@ -2,6 +2,8 @@ import { Euler, Quaternion, Vector3 } from 'three';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { config, spec } from '../src/config';
 import { STANDARD, Vehicle } from '../src/physics/vehicle';
+import { BUGGIES } from '../src/race/roster';
+import type { GroundHit, Track } from '../src/track/track';
 import { DT, flat, input, run } from './driver';
 
 let car: Vehicle;
@@ -66,6 +68,21 @@ describe('grip', () => {
     run(car, 0.8, go());
     expect(heading() - before).toBeLessThan(20);
   });
+
+  it('too fast on slippery ground runs wide, and does not spin round on the spot', () => {
+    const ice = { ...flat, ground: (x: number, y: number, z: number, out: GroundHit) => Object.assign(flat.ground(x, y, z, out), { surface: 'ice' }) } as Track;
+    for (const { id, stats } of BUGGIES) {
+      const bend = (track: Track) => {
+        const c = new Vehicle(track, stats);
+        c.velocity.set(0, 0, -42);
+        run(c, 1.5, go({ steer: 1 }));
+        return { slip: degrees(Math.abs(c.slipAngle)), radius: c.speed / Math.abs(c.angular.y) };
+      };
+      const [dry, icy] = [bend(flat), bend(ice)];
+      expect(icy.slip, id).toBeLessThan(22);
+      expect(icy.radius, id).toBeGreaterThan(dry.radius * 0.95);
+    }
+  });
 });
 
 describe('drift', () => {
@@ -79,22 +96,29 @@ describe('drift', () => {
     expect(airborne).toBe(0);
   });
 
-  it.each([-1, 1])('takes its angle from the steering, and stays stable (%i)', (d) => {
-    const angleWith = (steer: number) => {
+  it.each([-1, 1])('steering into the slide tightens it, centred it holds, steering out widens it (%i)', (d) => {
+    const slide = (steer: number) => {
       car.reset(flat.gridPose(0));
       run(car, 3, go());
       run(car, 0.6, go({ steer: d, drift: true }));
-      run(car, 3, go({ steer: d * steer, drift: true }));
+      run(car, 2, go({ steer: d * steer, drift: true }));
       expect(car.drifting).toBe(true);
       expect(upright()).toBeGreaterThan(0.95);
-      return degrees(Math.abs(car.slipAngle));
+      const from = car.velocity.clone();
+      let road = 0;
+      run(car, 0.5, go({ steer: d * steer, drift: true }), () => (road += car.speed * DT));
+      return { angle: degrees(-car.slipAngle * d), radius: road / from.angleTo(car.velocity) };
     };
-    const [full, half] = [1, 0.5].map(angleWith);
-    console.log('drift angle at full and half wheel:', full.toFixed(0), half.toFixed(0));
-    expect(full).toBeGreaterThan(30);
-    expect(full).toBeLessThan(48);
-    expect(half).toBeGreaterThan(10);
-    expect(half).toBeLessThan(full * 0.75);
+    const [into, centred, out] = [1, 0, -0.3].map(slide);
+    console.log('drift angle and radius, in, centred, out:', [into, centred, out].map((x) => `${x.angle.toFixed(0)} deg ${x.radius.toFixed(0)} m`).join(', '));
+    expect(into.angle).toBeGreaterThan(30);
+    expect(into.angle).toBeLessThan(48);
+    expect(centred.angle).toBeGreaterThan(18);
+    expect(centred.angle).toBeLessThan(into.angle * 0.85);
+    expect(out.angle).toBeGreaterThan(4);
+    expect(out.angle).toBeLessThan(centred.angle * 0.75);
+    expect(centred.radius).toBeGreaterThan(into.radius * 1.5);
+    expect(out.radius).toBeGreaterThan(centred.radius * 1.5);
   });
 
   it('flows from one side to the other as a single slide', () => {
@@ -119,18 +143,26 @@ describe('drift', () => {
     }
   });
 
-  it.each([-1, 1])('carries on when the wheel is let go, unwinds, and ends once straight (%i)', (d) => {
+  it.each([-1, 1])('holds with the wheel centred, and ends once steered straight (%i)', (d) => {
     run(car, 3, go());
     run(car, 1.2, go({ steer: d, drift: true }));
-    const wide = Math.abs(car.slipAngle);
-    run(car, 0.4, go({ drift: true }));
-    expect(Math.abs(car.slipAngle)).toBeGreaterThan(wide * 0.6);
     run(car, 2, go({ drift: true }));
-    expect(car.drifting).toBe(false); // holding the button on a straight is not a drift
-    expect(degrees(Math.abs(car.slipAngle))).toBeLessThan(3);
-    run(car, 0.5, go({ steer: -d, drift: true }));
     expect(car.drifting).toBe(true);
-    expect(-car.slipAngle * d).toBeLessThan(0);
+    for (let t = 0; t < 1 && -car.slipAngle * d > 0.05; t += DT) car.step(go({ steer: -d, drift: true }), DT);
+    run(car, 0.5, go({ drift: true }));
+    expect(car.drifting).toBe(false);
+    expect(degrees(Math.abs(car.slipAngle))).toBeLessThan(4);
+  });
+
+  it.each([-1, 1])('let go, the car runs out the way it was pointing (%i)', (d) => {
+    run(car, 3, go());
+    run(car, 1.2, go({ steer: d, drift: true }));
+    const nose = () => Math.atan2(car.forward.x, -car.forward.z);
+    const before = nose();
+    run(car, 0.5, go());
+    const turned = degrees(nose() - before) * d;
+    expect(Math.abs(((turned + 540) % 360) - 180)).toBeLessThan(16);
+    expect(degrees(Math.abs(car.slipAngle))).toBeLessThan(4);
   });
 
   it('has weight: speed widens the line, pedals move the tail, heavy cars swing later', () => {

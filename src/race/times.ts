@@ -1,4 +1,5 @@
 import type { MapId } from '../track/maps';
+import { routeKey } from '../track/routes';
 import { BUGGIES, DRIVERS } from './roster';
 
 /** Alone against the clock, or with seven others in the way: the two are not comparable. */
@@ -14,7 +15,7 @@ export interface Time {
 }
 
 export const PLACES = 10;
-const KEY = (map: MapId, board: Board) => `tidebreak.times.${board}.${map}`;
+const KEY = (map: MapId, board: Board) => `tidebreak.times.${board}.${routeKey(map)}`;
 
 const seconds = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
 const pick = (n: unknown, list: readonly unknown[]) => (Number.isInteger(n) && (n as number) >= 0 && (n as number) < list.length ? (n as number) : 0);

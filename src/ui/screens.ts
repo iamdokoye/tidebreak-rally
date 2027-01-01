@@ -4,7 +4,7 @@ import { cleanCode } from '../net/room';
 import { roomLink } from '../net/site';
 import { cleanPlayer, SEATS, type Player } from '../net/protocol';
 import { formatTime, seatOf, type Race } from '../race/race';
-import { level, moved, nextPrice, PARTS, spare, STOCK, type Tune } from '../race/loadout';
+import { level, moved, nextPrice, PARTS, STATS, spare, STOCK, type Tune } from '../race/loadout';
 import { BUGGIES, CLASSES, DRIVERS, PAINT, paintOf, type CarClass, type Stat } from '../race/roster';
 import { alone, LEVELS, MODES, ROOM_MODES, SOLO, type Rules } from '../race/rules';
 import { loadGhost } from '../race/ghost';
@@ -104,7 +104,7 @@ const ITEM_HELP = {
   disc: 'Fast and straight. Hop or swerve.',
   mine: 'Drop it, or lob it ahead.',
   frost: 'Explodes in a wide icy blast. Hop to clear it.',
-  surge: 'Turbo speed and invincibility. Ram rivals aside.',
+  surge: 'Turbo speed and invincibility. Ram rivals, trees and rocks aside.',
   decoy: 'A fake you that bursts when hit.',
   shield: 'Takes one hit for you.',
 } as const;
@@ -116,6 +116,16 @@ const LINE_UP = KINDS.flatMap((kind) => BUGGIES.map((_, i) => i).filter((i) => B
 const BARS = [['speed', 'Speed'], ['accel', 'Acceleration'], ['grip', 'Grip'], ['drift', 'Drift'], ['weight', 'Weight'], ['boost', 'Boost']] as const;
 const SEGMENTS = '<u></u>'.repeat(10);
 const LABELS = Object.fromEntries(BARS) as Record<Stat, string>;
+const TUNING = 'Take points from one stat to raise another. Levels 9 and 10 cost double.';
+/** What a low stat does to the car, shown as it is taken down. */
+const LOW: Record<Stat, string> = {
+  speed: 'Low speed: others pull away on every straight.',
+  accel: 'Low acceleration: takes far longer to reach top speed, and again after every hit.',
+  grip: 'Low grip: turns in late, runs wide, then keeps on turning.',
+  drift: 'Low drift: slides wobble, lose speed and fill less boost.',
+  weight: 'Low weight: a crash throws you further and costs you speed.',
+  boost: 'Low boost: a weaker push that runs out sooner.',
+};
 
 /** Light a bar up to `now`, to half a segment, and mark what tuning added or took. */
 function fillBar(bar: Element, now: number, stock: number) {
@@ -146,8 +156,8 @@ export class Screens {
           ${document.querySelector('#loading .logo')!.outerHTML}
           <nav>
             <button type="button" class="go" data-do="championship"><b>Championship</b><small>Clear the stages, beat the bosses</small></button>
-            <button type="button" data-do="setup"><b>Quick race</b><small>Three laps or a knockout, against seven drivers</small></button>
-            <button type="button" data-do="askJoin"><b>Play with friends</b><small>Private room for 2 to 8, co-op, versus or knockout</small></button>
+            <button type="button" data-do="setup"><b>Quick race</b><small>Three laps against seven drivers</small></button>
+            <button type="button" data-do="askJoin"><b>Play with friends</b><small>Private room for 2 to 8, co-op or versus</small></button>
             <button type="button" data-do="settings"><b>Settings</b></button>
             <button type="button" data-do="help"><b>How to play</b></button>
           </nav>
@@ -176,7 +186,7 @@ export class Screens {
             <button type="button" class="stock" data-do="tuning" data-el="tuneButton">Tune this car</button>
             <small class="stock" data-el="tuneNote">Your tuning only counts in quick races so far.</small>
             <div class="tuner">
-              <p aria-live="polite"><b data-el="points"></b><small>Take points from one stat to raise another. Levels 9 and 10 cost double.</small></p>
+              <p aria-live="polite"><b data-el="points"></b><small data-el="tuneHint">${TUNING}</small></p>
               ${PARTS.map((part) => `<section role="group" aria-label="${part.name}"><h3>${part.name}</h3>${part.stats.map((stat) => `<div class="stat"><button type="button" data-stat="${stat}" data-by="-1" aria-label="Lower ${LABELS[stat].toLowerCase()}">−</button><div><span>${LABELS[stat]}<small data-price="${stat}"></small></span><i data-tune="${stat}" role="img">${SEGMENTS}</i></div><button type="button" data-stat="${stat}" data-by="1" aria-label="Raise ${LABELS[stat].toLowerCase()}">+</button></div>`).join('')}</section>`).join('')}
               <div class="row"><button type="button" data-do="stockTune" data-el="stockButton">Reset</button><button type="button" class="go" data-do="tuning">Done</button></div>
             </div>
@@ -216,7 +226,7 @@ export class Screens {
       <div class="screen middle help" data-el="help" hidden>
         <header><h2>How to play</h2><button type="button" data-do="title">Back</button></header>
         <p>Finish three laps first. <b>Drift</b> through corners and <b>jump</b> to fill the boost dial, then hold <b>boost</b> to burn it. Glowing capsules hold items, and you can carry three.</p>
-        <p><b>Hop</b> onto a car to flatten and knock it out, in <b>knockout</b> mode and the <b>championship</b>. A shield saves you once. In championship stages, flattened cars respawn after 3 seconds; in knockout mode, the last one left wins.</p>
+        <p><b>Hop</b> onto a car to <b>knock it out</b> for three seconds and fill your boost. It works in every race once the first five seconds are over, and the others can do it to you. A shield saves you once. In co-op, friends are safe from each other.</p>
         <div class="split">
           <div>
             <h3>Controls</h3>
@@ -247,7 +257,7 @@ export class Screens {
       <div class="screen middle" data-el="results" hidden>
         <h2 data-el="resultTitle"></h2>
         <div class="verdict" data-el="verdict" hidden></div>
-        <table data-el="raceTable"><thead><tr><th></th><th>Racer</th><th data-el="timeHead">Time</th><th data-el="lastHead">Best lap</th></tr></thead><tbody data-el="rows"></tbody></table>
+        <table data-el="raceTable"><thead><tr><th></th><th>Racer</th><th>Time</th><th>Best lap</th><th><abbr title="Knockouts">KOs</abbr></th></tr></thead><tbody data-el="rows"></tbody></table>
         <table class="times" data-el="times" hidden><thead><tr><th></th><th>Racer</th><th>Car</th><th>Time</th><th>Best lap</th></tr></thead><tbody data-el="timeRows"></tbody></table>
         <div class="row"><button type="button" class="go" data-do="rematch" data-el="rematchButton">Rematch</button><button type="button" data-do="swap" data-el="swapButton" hidden></button><button type="button" data-do="leave" data-el="leaveButton">Menu</button></div>
         <p class="hint" data-el="resultHint" role="status"></p>
@@ -288,7 +298,7 @@ export class Screens {
       }
       if (button.dataset.stat) {
         const next = moved(this.player.buggy, this.tunes[this.player.buggy], button.dataset.stat as Stat, Number(button.dataset.by) as 1 | -1);
-        if (next) this.tune(next);
+        if (next) this.tune(next, button.dataset.stat as Stat);
       }
       if (button.dataset.kind && button.dataset.kind !== BUGGIES[this.player.buggy].kind) this.change({ buggy: LINE_UP.find((i) => BUGGIES[i].kind === button.dataset.kind)! });
     });
@@ -325,9 +335,9 @@ export class Screens {
     this.el.lobbyLevel.hidden = !MODES[roomMode].computers;
   }
 
-  /** The three fastest on the chosen track. A knockout has no finishing time. */
+  /** The three fastest on the chosen track. */
   private drawBest(rules: Rules, mode: Rules['mode']) {
-    const times = mode === 'knockout' ? [] : loadTimes(rules.map, mode === 'trial' ? 'trial' : 'race').slice(0, 3);
+    const times = loadTimes(rules.map, mode === 'trial' ? 'trial' : 'race').slice(0, 3);
     this.el.best.hidden = times.length === 0;
     this.el.bestList.replaceChildren(...times.map((t) => {
       const li = document.createElement('li');
@@ -429,14 +439,11 @@ export class Screens {
     if (board) this.el.timeRows.replaceChildren(...board.times.map((t, i) => timeRow(t, i, i === board.rank)));
     this.el.swapButton.textContent = options.swap;
     this.el.swapButton.hidden = !options.swap;
-    this.el.timeHead.textContent = race.knockout ? 'Lasted' : 'Time';
-    this.el.lastHead.textContent = race.knockout ? 'Knockouts' : 'Best lap';
     this.el.rows.replaceChildren(
       ...race.results().map((r, i) => {
         const tr = document.createElement('tr');
         tr.classList.toggle('me', r.id === me);
-        const cells = race.knockout ? [String(i + 1), r.name, r.out ? formatTime(r.out) : r.estimated ? 'Still in' : formatTime(r.time), String(r.knocks)]
-          : [String(i + 1), r.name, r.out ? 'Out' : r.estimated ? `~${formatTime(r.time)}` : formatTime(r.time), r.bestLap ? formatTime(r.bestLap) : '–'];
+        const cells = [String(i + 1), r.name, r.out ? 'Out' : r.estimated ? `~${formatTime(r.time)}` : formatTime(r.time), r.bestLap ? formatTime(r.bestLap) : '–', String(r.knocks)];
         tr.append(...cells.map((text, k) => {
           const td = document.createElement('td');
           td.textContent = text;
@@ -456,10 +463,6 @@ export class Screens {
   private verdict(race: Race, me: number) {
     const mine = race.racers[me];
     const winner = race.racers.find((r) => r.place === 1)!;
-    if (race.knockout) {
-      if (!mine.out) return 'Last one standing!';
-      return race.racers[mine.by] ? `${race.racers[mine.by].name} flattened you` : 'You were last for too long';
-    }
     if (race.rules.mode === 'trial') return `Finished in ${formatTime(mine.time)}`;
     if (winner === mine) return race.rules.mode === 'duel' ? 'You won the duel!' : 'You won!';
     if (race.rules.mode === 'duel') return `${winner.name} won the duel`;
@@ -505,8 +508,9 @@ export class Screens {
     }
   }
 
-  private tune(tune: Tune) {
+  private tune(tune: Tune, stat?: Stat) {
     this.tunes[this.player.buggy] = tune;
+    this.el.tuneHint.textContent = stat && tune[STATS.indexOf(stat)] < 0 && level(this.player.buggy, tune, stat) < BUGGIES[0].bars[stat] ? LOW[stat] : TUNING;
     this.drawGarage();
     this.actions.tune();
   }
@@ -516,6 +520,7 @@ export class Screens {
     const swapped = this.garage.classList.contains('tuning') !== open;
     const inside = this.garage.contains(document.activeElement);
     this.garage.classList.toggle('tuning', open);
+    this.el.tuneHint.textContent = TUNING;
     this.garage.scrollTop = 0;
     this.drawGarage();
     // The button just pressed is gone, so move on to the one that undoes it.

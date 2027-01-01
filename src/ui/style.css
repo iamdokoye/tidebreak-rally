@@ -400,6 +400,10 @@ body.calm .verdict .stars u.on { animation: none; }
 }
 /* Upright phones and narrow windows: one column under the car. */
 @media (max-width: 760px) and (orientation: portrait) {
+  .screen table { font-size: 15px; }
+  .screen th, .screen td { padding: 7px 6px; white-space: nowrap; }
+  .screen td:first-child { width: 30px; }
+  .screen td:nth-child(2)::before { margin-right: 7px; }
   .screen.wide { flex-direction: column; justify-content: flex-end; align-items: stretch; gap: 10px; padding-inline: 12px; }
   .screen.wide:not(.title) { top: 30%; padding-top: 0; overflow-y: auto; justify-content: flex-start; pointer-events: auto; touch-action: pan-y; }
   .screen.wide:not(.title) > * { max-height: none; }

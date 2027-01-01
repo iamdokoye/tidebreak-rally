@@ -301,7 +301,7 @@ async function begin(next: Game, at: typeof attemptAt = null) {
   const showLoader = () => {
     if (covered) return;
     covered = true;
-    loader.start(nextMap, paintOf(next.race.racers[next.me]), next.race.rules.mode);
+    loader.start(nextMap, paintOf(next.race.racers[next.me]));
     cover(true);
   };
   sound.hush();
@@ -352,7 +352,7 @@ async function begin(next: Game, at: typeof attemptAt = null) {
   sound.playMusic('race');
   hud.show(true);
   if (at) hud.say(at.run.text, 5);
-  else if (next.race.knockout) hud.say(`Everyone is safe for ${config.knockout.grace} seconds. Then hop onto a car!`, 5);
+  else if (next.race.stomps) hud.say('Hop onto a car to knock it out', 5);
   else if (trialState) hud.say(trialState.best ? `Beat your ghost (${formatTime(trialState.best.time)})` : 'Set your first ghost time!', 4);
   settingsMenu.setRacing(true, !room);
   view!.chase.snap();
@@ -473,7 +473,7 @@ function settle(at: NonNullable<typeof attemptAt>) {
 }
 let asked = false;
 
-/** On your own: a race or a knockout, against the computers. */
+/** On your own: a race against the computers, or a time trial. */
 const solo = () => void begin(new HostGame(trackFor(rules.map), [{ ...player, tune: tunes[player.buggy] }], changes(), alone(rules)));
 
 /** Host only: go again in the next mode along. */
@@ -640,7 +640,7 @@ const bossNews = { text: '', left: 0 };
 function bossWarning(race: Race, other: Warning | null): Warning | null {
   if (race.boss?.state === 'tell') return { item: 'none', text: race.boss.tell, urgency: 1 };
   // Someone in the air above you.
-  const above = race.stomps && race.clock > config.knockout.grace ? overhead(race.racers[game!.me], race.racers) : 0;
+  const above = race.stomps && race.clock > config.knockout.grace ? overhead(race.racers[game!.me], race.racers, (a, b) => race.friends(a, b)) : 0;
   if (above > (other?.urgency ?? 0) - 0.2 && above > 0) return { item: 'none', text: 'Look out above! Swerve or brake', urgency: above };
   return other ?? (bossNews.left > 0 ? { item: 'none', text: bossNews.text, urgency: 0.2 } : null);
 }
@@ -662,7 +662,7 @@ function announce(e: RaceEvent) {
       hud.say(`You flattened ${under}`, 2.4);
     } else if (e.racer === me) {
       hud.shout('Flattened!', 2.4);
-      hud.say(race.knockout ? `${top} landed on you` : `${top} landed on you. Back in ${config.knockout.respawn}s`, 2.6);
+      hud.say(`${top} landed on you. Back in ${config.knockout.respawn}s`, 2.6);
       hud.hit(palette.coral);
     } else hud.say(`${top} flattened ${under}`);
   }
@@ -678,14 +678,14 @@ function announce(e: RaceEvent) {
     if (e.by === me && e.type === 'hit') hud.say(`You hit ${race.racers[e.racer].name}`);
     return;
   }
-  if (e.type === 'lap' && !race.knockout) {
+  if (e.type === 'lap') {
     if (e.n === race.laps) {
       hud.shout('Final lap', 1.4);
       sound.finalLap();
     } else hud.shout(`Lap ${e.n}`, 1.1);
   }
   if (e.type === 'use' && e.item === 'surge') hud.shout('Tide surge!', 1.2);
-  if (e.type === 'finish') hud.shout(race.knockout ? 'Last one standing!' : trialState?.beat !== null && trialState?.beat !== undefined ? 'New record!' : 'Finish!', 2.4);
+  if (e.type === 'finish') hud.shout(trialState?.beat !== null && trialState?.beat !== undefined ? 'New record!' : 'Finish!', 2.4);
   if (e.type === 'drop') hud.shout(attemptAt?.run.lost || 'Out!', 2.4);
   if (e.type === 'block') hud.say('Shield blocked it');
   if (e.type === 'dodge') hud.say('Clean hop! Boost up');

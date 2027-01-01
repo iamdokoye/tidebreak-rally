@@ -35,7 +35,7 @@ describe('loose things', () => {
 
   it('rest on open land where the land is drawn', () => {
     let tried = 0;
-    for (let i = 0; i < track.heights.length; i += 977) {
+    for (let i = 0; i < track.heights.length; i += 101) {
       const x = track.bounds.minX + (i % track.cols) * track.bounds.cell + 1.7;
       const z = track.bounds.minZ + Math.floor(i / track.cols) * track.bounds.cell + 0.9;
       const h = track.terrain(x, z);

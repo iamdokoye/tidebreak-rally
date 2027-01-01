@@ -84,7 +84,7 @@ export class HostGame implements Game {
       });
     }
     if (m.t === 'ready') guest.loaded = true;
-    if (m.t === 'respawn') this.race.racers[guest.racer].vehicle.respawn();
+    if (m.t === 'respawn') this.putBack(guest.racer);
   }
 
   /** `input` is null while this player is away, and the computer drives. */
@@ -149,7 +149,13 @@ export class HostGame implements Game {
   }
 
   respawn() {
-    this.race.racers[this.me].vehicle.respawn();
+    this.putBack(this.me);
+  }
+
+  /** Someone flattened has to wait it out. */
+  private putBack(n: number) {
+    const racer = this.race.racers[n];
+    if (racer.knockLeft <= 0) racer.vehicle.respawn();
   }
 }
 
@@ -208,9 +214,9 @@ export class GuestGame implements Game {
     return this.race.racers[this.me];
   }
 
-  /** While the player drives. After the finish the host's computer takes over. */
+  /** While the player drives. After the finish the host's computer takes over, and nobody drives while flattened. */
   private get predicting() {
-    return !this.mine.finished && this.race.phase !== 'done';
+    return !this.mine.finished && this.mine.knockLeft <= 0 && this.race.phase !== 'done';
   }
 
   receive(m: Message) {
@@ -296,8 +302,12 @@ export class GuestGame implements Game {
       vehicle.drawOffset.multiplyScalar(Math.exp(-9 * dt));
       const { x, y, z } = vehicle.current.position;
       this.pending.push({ seq: this.seq, input: used, sent: this.time, clock: race.clock, x, y, z, stored: vehicle.boost.stored });
-      if (this.pending.length > 90) this.pending.shift();
+    } else if (this.mine.knockLeft > 0) {
+      // Kept for when they are back: the host plays these from the moment it lets them go.
+      const { x, y, z } = this.mine.vehicle.current.position;
+      this.pending.push({ seq: this.seq, input: unpackInput(packed), sent: this.time, clock: race.clock, x, y, z, stored: -1 });
     }
+    if (this.pending.length > 90) this.pending.shift();
     this.carryOn(dt);
   }
 

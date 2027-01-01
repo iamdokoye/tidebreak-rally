@@ -1,14 +1,14 @@
 import { SMALL_PALM } from './breakables';
 import { seeded } from '../core/math';
 import type { Node, SectionStyle } from './ribbon';
-import { gapAt, node, smooth, type Layout, type Track } from './track';
+import { gapAt, node, SIZE, smooth, streets, type Layout, type Track } from './track';
 
 const STYLES: Record<string, SectionStyle> = {
   quay: { surface: 'asphalt', walls: true },
   avenue: { surface: 'asphalt' },
   tunnel: { surface: 'asphalt', walls: true, roof: 'sealed' },
   highway: { surface: 'asphalt', walls: true, pier: true, floor: 2.2 },
-  canal: { surface: 'asphalt', walls: true, pier: true, floor: -5 },
+  rooftop: { surface: 'asphalt', walls: true, pier: true, floor: 2.2 },
   oldTown: { surface: 'asphalt', cobbled: true },
   market: { surface: 'wet', cobbled: true },
   docks: { surface: 'metal', walls: true, pier: true, floor: -5 },
@@ -16,17 +16,20 @@ const STYLES: Record<string, SectionStyle> = {
   garden: { surface: 'deep' },
 };
 
-/** Along the harbour, up the avenue, through the hill, over the city on the highway, down through the old town and out across the docks. */
-const MAIN: Node[] = [
-  node(-196, 214, 2.2, 7.2, 'quay'), node(-120, 217, 2.2, 7.2, 'quay'), node(-40, 214, 2.2, 7.2, 'quay'), node(50, 214, 2.3, 7.2, 'quay'), node(140, 210, 2.5, 7.2, 'quay'), node(212, 196, 2.8, 6.8, 'quay'),
-  node(262, 158, 3.2, 6.5, 'avenue'), node(277, 108, 3.6, 6.5, 'avenue'), node(262, 62, 4, 6.5, 'avenue'), node(226, 22, 4.6, 6.5, 'avenue'), node(222, -22, 5, 6.5, 'avenue'), node(256, -62, 5.4, 6.5, 'avenue'),
-  node(286, -108, 6, 6.5, 'tunnel'), node(292, -158, 6.4, 6.1, 'tunnel'), node(266, -206, 6.4, 6.1, 'tunnel'),
-  node(214, -232, 6.6, 6.5, 'highway'), node(150, -238, 9, 6.5, 'highway'), node(80, -233, 13.5, 6.5, 'highway'), node(10, -236, 16, 6.5, 'highway'),
-  node(-40, -240, 17, 6.5, 'canal'), node(-124, -234, 15, 6.8, 'highway'), node(-196, -208, 14, 6.5, 'highway'), node(-242, -160, 11.5, 6.5, 'highway'), node(-246, -104, 7.6, 6.5, 'highway'),
-  node(-214, -62, 4.6, 6.5, 'oldTown'), node(-164, -46, 3.6, 6.8, 'oldTown'), node(-108, -58, 3.2, 6.5, 'oldTown'), node(-52, -66, 3.2, 6.1, 'oldTown'), node(-6, -44, 3.4, 5.9, 'oldTown'),
-  node(12, 2, 3.8, 5.9, 'market'), node(-8, 46, 3.8, 5.9, 'market'), node(-56, 62, 3.6, 5.9, 'oldTown'), node(-108, 58, 3.2, 6.1, 'oldTown'), node(-160, 64, 2.8, 6.1, 'oldTown'),
-  node(-214, 80, 2.6, 6.1, 'docks'), node(-260, 110, 2.6, 6.1, 'docks'), node(-282, 154, 2.6, 6.5, 'docks'), node(-256, 198, 2.4, 6.8, 'docks'),
-];
+/**
+ * Along the harbour, five street corners in a row, flat out through the tunnel and up onto the rooftops. From roof to roof, down into
+ * the market's zigzag, round the park, out to a hairpin on the docks and back.
+ */
+const MAIN: Node[] = streets([
+  [-110, 214, 2.2, 7.2, 'quay'], [40, 214, 2.2, 7.2, 'quay'], [130, 214, 2.4, 6.8, 'avenue'],
+  [160, 214, 2.6, 6.6, 'avenue', 23], [160, 144, 3.2, 6.8, 'avenue', 20], [218, 144, 3.6, 6.8, 'avenue', 20], [218, 80, 4, 6.8, 'avenue'],
+  [218, 8, 4.6, 6.8, 'avenue', 20], [160, 8, 5, 6.8, 'avenue', 20],
+  [160, -34, 5.4, 6.4, 'tunnel'], [172, -92, 6.4, 6.1, 'tunnel', 90], [160, -150, 7.6, 6.4, 'highway'],
+  [160, -228, 11, 6.6, 'highway', 34], [84, -228, 15, 6.6, 'rooftop'], [-52, -228, 15.4, 6.6, 'rooftop'], [-84, -228, 9.6, 6.6, 'highway'], [-130, -228, 4.4, 6.4, 'oldTown'],
+  [-212, -228, 3.8, 6.7, 'oldTown', 24], [-212, -148, 3.6, 6.6, 'market', 20], [-128, -148, 3.6, 6.6, 'market', 20], [-128, -70, 3.6, 6.6, 'market', 20], [-208, -70, 3.4, 6.6, 'oldTown', 20],
+  [-208, 20, 3.2, 6.6, 'oldTown', 20], [-152, 20, 3.2, 6.6, 'oldTown', 20], [-152, 98, 3, 6.7, 'oldTown', 20], [-246, 98, 2.6, 6.4, 'docks'],
+  [-284, 98, 2.6, 7, 'docks', 20], [-284, 140, 2.6, 7, 'docks', 20], [-214, 140, 2.6, 6.4, 'docks', 20], [-214, 178, 2.4, 6.6, 'quay'], [-214, 214, 2.2, 7, 'quay', 24],
+]);
 
 const bounds = { minX: -640, maxX: 640, minZ: -560, maxZ: 520, cell: 5 };
 
@@ -55,6 +58,19 @@ function dress(track: Track) {
     track.obstacles.push({ x, z, radius: reach, top: low + height, box: { x: hx, z: hz, cos, sin } });
     return true;
   };
+
+  // The buildings whose roofs the road runs over: one under each stretch between jumps, a little wider than the road.
+  for (let i = 0; i < m.count; i++) {
+    if (m.section[i] !== 'rooftop' || m.gap[i]) continue;
+    let end = i;
+    while (m.section[end + 1] === 'rooftop' && !m.gap[end + 1]) end++;
+    const mid = (i + end) >> 1;
+    let top = Infinity;
+    for (let k = i; k <= end; k++) top = Math.min(top, m.y[k]);
+    const y = track.terrain(m.x[mid], m.z[mid]);
+    track.buildings.push({ x: m.x[mid], y, z: m.z[mid], hx: ((end - i) * m.step) / 2 + 0.4, hz: m.half[mid] + 2.4, height: top - 0.75 - y, turn: Math.atan2(-m.dx[mid], -m.dz[mid]) + Math.PI / 2, kind: 3 });
+    i = end;
+  }
 
   // Street fronts. Low beside the old town, tall along the avenue and the highway.
   for (const side of [-1, 1]) {
@@ -86,8 +102,9 @@ function dress(track: Track) {
     if (track.locate(x, 1000, z).beyond < 0.2) continue; // a shortcut's mouth
     const y = m.pier[i] ? m.y[i] - 0.3 : track.terrain(x, z);
     // Its arm reaches over the road.
-    track.lamps.push({ x, y, z, scale: 1, turn: Math.atan2(-m.dx[i], -m.dz[i]) + (side > 0 ? -Math.PI / 2 : Math.PI / 2) });
-    if (!m.walls[i]) track.obstacles.push({ x, z, radius: 0.25, top: y + 7 });
+    const place = { x, y, z, scale: 1, turn: Math.atan2(-m.dx[i], -m.dz[i]) + (side > 0 ? -Math.PI / 2 : Math.PI / 2) };
+    track.lamps.push(place);
+    if (!m.walls[i]) track.tough('lamp', place, 0.25, y + 7);
   }
   // Market stalls along the old streets, drums and cones wherever there is pavement.
   for (let i = 0; i < m.count; i += 5) {
@@ -112,7 +129,7 @@ function dress(track: Track) {
     const place = { x, y, z, scale: age < 0.5 ? 0.5 + age * 0.5 : 1 + (age - 0.5) * 0.6, turn: random() * 6.28 };
     track.palms.push(place);
     if (place.scale < SMALL_PALM) track.breakable('palm', place, 0.4, 5 * place.scale);
-    else track.obstacles.push({ x, z, radius: 0.5, top: y + 8 });
+    else track.tough('trunk', place, 0.5, y + 8);
   };
   for (let i = 4; i < m.count; i += 8) {
     if (m.roof[i] || m.pier[i]) continue;
@@ -122,7 +139,7 @@ function dress(track: Track) {
     }
   }
   for (let k = 0; k < 500; k++) palm(-250 + random() * 600, -300 + random() * 560);
-  for (const [s, v] of [[40, 12.6], [44, 12.6], [track.find(-160, 64) - 12, -11], [track.find(-160, 64) - 9, -12]] as [number, number][]) {
+  for (const [s, v] of [[40, 12.6], [44, 12.6], [track.find(-168, -148), 11], [track.find(-160, -148), 11.5]] as [number, number][]) {
     const p = track.poseAt(s, v);
     const y = track.heightAt(p.x, p.z);
     const place = { x: p.x, y, z: p.z, scale: 1.3, turn: random() * 1.5 };
@@ -136,31 +153,33 @@ export const lanternBay: Layout = {
   bounds,
   styles: STYLES,
   nodes: MAIN,
-  gaps: [gapAt(-68, -240, 34, 3.6, 34)],
+  // Roof to roof to roof, then off the last one and down to the market.
+  gaps: [gapAt(66, -228, 18, 2, 17), gapAt(18, -228, 18, 2.2, 18), gapAt(-34, -228, 18, 2.2, 22)],
   shortcuts: [
     {
-      // Up the scaffolding of a half-built tower, straight past the avenue's S-bend.
+      // Up the scaffolding of a half-built tower, straight past three of the street corners.
       name: 'Scaffold Run',
-      nodes: [node(276, 100, 0, 3.8, 'scaffold'), node(279, 58, 6.6, 3.5, 'scaffold'), node(278, 22, 8.6, 3.3, 'scaffold'), node(277, -18, 8.6, 3.3, 'scaffold'), node(278, -56, 7.4, 3.5, 'scaffold'), node(285, -96, 0, 3.8, 'scaffold')],
-      gaps: [gapAt(278, 12, 13, 1.6, 15)],
+      nodes: [node(160, 160, 0, 3.8, 'scaffold'), node(160, 134, 5.6, 3.5, 'scaffold'), node(160, 100, 8.4, 3.2, 'scaffold'), node(160, 54, 8.6, 3.2, 'scaffold'), node(160, 30, 7, 3.5, 'scaffold'), node(160, 3, 0, 3.8, 'scaffold')],
+      gaps: [gapAt(160, 82, 13, 1.6, 16)],
     },
     {
-      // Through the soft flower beds of the park, over the fountain.
+      // Straight on through the soft flower beds of the park, over the fountain.
       name: 'Fountain Leap',
-      nodes: [node(-76, -62, 0, 4.6, 'garden'), node(-60, -34, 4.4, 4, 'garden'), node(-54, -2, 5.8, 3.8, 'garden'), node(-55, 30, 4.8, 4.2, 'garden'), node(-72, 60, 0, 4.8, 'garden')],
-      gaps: [gapAt(-54, -4, 13, 1.7, 14)],
+      nodes: [node(-208, 6, 0, 4.6, 'garden'), node(-208, 20, 4.4, 4, 'garden'), node(-209, 48, 5.2, 3.8, 'garden'), node(-213, 72, 4, 4.2, 'garden'), node(-222, 89, 2.8, 4.4, 'garden'), node(-234, 97, 0, 4.6, 'garden')],
+      gaps: [gapAt(-209, 40, 12, 1.6, 13)],
     },
   ],
   land: (x, z, natural, beyond, inside) => {
     // Streets are level. Past the harbour wall the ground drops straight into the sea.
     const flat = Math.max(natural, inside ? 1.9 : natural);
-    const seaward = !inside && (z > 150 || (x < -230 && z > 60));
+    const seaward = !inside && (z > 150 || (x < -215 * SIZE && z > 60 * SIZE));
     return seaward ? flat - smooth(4.5, 13, beyond) * 8 : flat + Math.sin(x * 0.021 + z * 0.013) * 0.4 * smooth(10, 60, beyond);
   },
+  // Off the line, into the tunnel, either side of the ramp to the roofs, past the market, and out of the hairpin.
   pads: (track) => {
     const jump = track.main.gaps[0].from * track.main.step;
-    return [[150, 0], [jump - 56, -3], [jump - 56, 3], [track.find(150, -238), 0], [track.find(-242, -160), 3], [track.find(-262, 112), 0]];
+    return [[90, 0], [track.find(162, -44), 0], [jump - 62, 3], [jump - 40, -3], [track.find(-208, -40), 0], [track.find(-240, 140), 0]];
   },
-  capsules: [[20, 214], [270, 84], [288, -146], [90, -234], [-200, -206], [-108, -58], [-130, 60]],
+  capsules: [[70, 214], [218, 78], [170, -92], [-160, -228], [-170, -70], [-188, 98]],
   dress,
 };

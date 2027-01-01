@@ -32,6 +32,8 @@ const BITS: Record<string, [string, string, string, number, number]> = {
   barrel: ['#b8623f', '#5c4a42', '#8a4a30', 5, 1], drum: ['#3a8f95', '#d9d2c4', '#2c6f74', 3, 0.8], palm: ['#5f9a45', '#8fbf57', '#96633f', 14, 1.3],
   boat: ['#a8713c', '#fff3e0', '#c98f55', 10, 1.4], parasol: ['#e2583c', '#fff3e0', '#c98f55', 4, 0.9], nets: ['#a8713c', '#d9d2c4', '#7a5138', 6, 0.9], cone: ['#e2583c', '#fff3e0', '#e2583c', 0, 1],
   crab: ['#f3d6a4', '#e0b980', '#fff0d8', 8, 0.7],
+  trunk: ['#5f9a45', '#8fbf57', '#96633f', 20, 1.7], pine: ['#e9f2fa', '#3f6b52', '#7a5138', 20, 1.7], lamp: ['#3a3a44', '#d9d2c4', '#ffb15e', 8, 1],
+  crystal: ['#a8e4f5', '#dff8ff', '#6fc3e0', 24, 1.5], columns: ['#514746', '#736b69', '#3a3236', 26, 1.9], hut: ['#c98f55', '#e0c080', '#a8713c', 40, 2.2],
 };
 
 /** Draws one race: every buggy, everything they kick up, and every item. */
@@ -59,8 +61,6 @@ export class RaceView {
   private lock = new TargetMark();
   /** Flattened cars: how long ago, and how fast they still slide. */
   private wrecks: ({ age: number; at: Vector3; slide: Vector3; gone: boolean } | null)[];
-  /** Whose race the camera follows. Someone knocked out watches the best of the rest. */
-  private eye: number;
   /** Seconds the boss's arrow stays red: a trick is coming. */
   private alarm = 0;
   /** Who the arrow is over, or -1. */
@@ -77,7 +77,6 @@ export class RaceView {
   constructor(private stage: Stage, private scenery: Scenery, private race: Race, readonly me: number, ghost: GhostRun | null = null) {
     const vehicles = race.racers.map((r) => r.vehicle);
     this.wrecks = vehicles.map(() => null);
-    this.eye = me;
     this.buggies = race.racers.map((r) => new BuggyView(r.vehicle, r.buggy, r.driver, paintOf(r)));
     this.at = this.buggies.map((b) => b.position);
     this.chase = new ChaseCamera(vehicles[me], this.buggies[me], race.track);
@@ -203,7 +202,8 @@ export class RaceView {
         const { kind } = this.race.track.breakables[e.n!];
         const speed = new Vector3(e.v?.[0] ?? 0, 0, e.v?.[1] ?? 0);
         this.scenery.smash(e.n!, speed, e);
-        const bits = BITS[kind];
+        const { stone } = this.scenery.theme;
+        const bits = kind === 'rock' ? ([stone[2], stone[0], stone[1], 26, 1.9] as const) : BITS[kind];
         if (!bits || felt <= 0) break;
         const [a, b, c, count, size] = bits;
         this.debris.scatter(e.x, e.y, e.z, speed, color(a), Math.round(count * Math.max(0.5, effects.amount)), [color(a), color(b), color(c)], size);
@@ -238,7 +238,7 @@ export class RaceView {
       // The city's tunnel is lit all the way through.
       const sky = Math.max(openness(m, Math.round(r.vehicle.s / m.step)), this.scenery.theme.paved ? 0.45 : 0);
       view.open.value += (sky - view.open.value) * Math.min(1, dt * 6);
-      if ((r.out && race.knockout) || r.knockLeft > 0) this.wreck(i, dt);
+      if (r.knockLeft > 0) this.wreck(i, dt);
       else {
         if (this.wrecks[i]) {
           this.wrecks[i] = null;
@@ -254,9 +254,7 @@ export class RaceView {
       this.scenery.contacts.follow(i, p.x, p.y, p.z, turn, 1.5, 2.3);
       this.contact.follow(i, p, q, view.group.visible);
     });
-
-    this.chooseEye();
-    const vehicle = race.racers[this.eye].vehicle;
+    const vehicle = race.racers[this.me].vehicle;
     if (vehicle.resets !== this.seen.resets) {
       this.seen.resets = vehicle.resets;
       chase.snap();
@@ -266,7 +264,7 @@ export class RaceView {
       if (vehicle.landingSpeed > 6) chase.shake.add(clamp((vehicle.landingSpeed - 6) / 14, 0, 0.7));
     }
     // After finishing, drift slowly around the buggy.
-    this.winding = race.racers[this.eye].finished || this.showroom ? this.winding + dt * (this.showroom ? 0.22 : 0.35) : 0;
+    this.winding = race.racers[this.me].finished || this.showroom ? this.winding + dt * (this.showroom ? 0.22 : 0.35) : 0;
     chase.orbit = this.winding;
     chase.update(dt, reduced ? 0.2 : 1);
 
@@ -326,24 +324,24 @@ export class RaceView {
     if (cinema) {
       cinema.rush = reduced ? 0 : boosting;
       // The car is all there is to look at in the menus and once it is home.
-      cinema.focused = this.showroom || race.racers[this.eye].finished;
-      cinema.subject.copy(this.buggies[this.eye].position);
+      cinema.focused = this.showroom || race.racers[this.me].finished;
+      cinema.subject.copy(this.buggies[this.me].position);
     }
     heat.amount += (boosting - heat.amount) * Math.min(1, dt * 8);
-    this.point.set(0, 0.2, 2.8).applyQuaternion(this.buggies[this.eye].rotation).add(this.buggies[this.eye].position).project(camera);
+    this.point.set(0, 0.2, 2.8).applyQuaternion(this.buggies[this.me].rotation).add(this.buggies[this.me].position).project(camera);
     heat.x = this.point.x * 0.5 + 0.5;
     heat.y = this.point.y * 0.5 + 0.5;
 
     this.scenery.update(time, dt, camera, this.at, race.items.capsules, race.breakage);
     // Fades in rather than popping, and costs nothing at all while no water is in sight.
     stage.mirror.strength = this.scenery.reflects ? Math.min(1, stage.mirror.strength + dt * 6) : 0;
-    stage.focusShadows(this.buggies[this.eye].position);
+    stage.focusShadows(this.buggies[this.me].position);
   }
 
-  /** A car that is out: flattened where it was hit, sliding to a stop, then gone in a puff. */
+  /** A knocked-out car: flattened where it was hit, sliding to a stop, then gone in a puff. */
   private wreck(i: number, dt: number) {
     const view = this.buggies[i];
-    // Dropped out for being last, or news of the blow has not come through yet.
+    // News of the blow has not come through yet.
     const w = (this.wrecks[i] ??= { age: 0, at: view.position.clone(), slide: new Vector3(), gone: false });
     w.age += dt;
     const { vehicle } = this.race.racers[i];
@@ -358,20 +356,8 @@ export class RaceView {
       w.gone = true;
       this.effects.burst(w.at.x, w.at.y, w.at.z, '#e8c79a', 30, 7);
     }
-    // Your own stays until the camera leaves it.
-    if (w.gone && i !== this.eye) view.group.visible = false;
-  }
-
-  /** Once your own car is out, watch whoever is in front, and move on when they go too. */
-  private chooseEye() {
-    const { racers, knockout } = this.race;
-    if (!knockout || !racers[this.eye].out || (this.wrecks[this.eye]?.age ?? 0) < 2.4) return;
-    const next = racers.filter((r) => !r.out).sort((a, b) => a.place - b.place)[0];
-    if (!next) return;
-    this.eye = next.id;
-    this.winding = 0;
-    this.seen = { resets: next.vehicle.resets, landings: next.vehicle.landings };
-    this.chase.follow(next.vehicle, this.buggies[next.id]);
+    // Your own stays: the camera is on it.
+    if (w.gone && i !== this.me) view.group.visible = false;
   }
 
   dispose() {

@@ -7,7 +7,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { clamp, lerp } from '../core/math';
 import { smooth, type Track } from '../track/track';
 import { grounded, lump, merge, paint } from './geometry';
-import { glows, relief, toy } from './materials';
+import { glows, relief, toy, wind } from './materials';
 import { color, palette } from './palette';
 import { pipe } from './props';
 import { masonryTexture, rockTexture } from './textures';
@@ -609,13 +609,10 @@ export class Crabs {
   }
 }
 
-/** Water that rises and falls over a shortcut, with a beacon at its mouth: cyan while it is dry, coral while it is flooded. */
+/** Water that rises and falls over a shortcut. */
 export class Tide {
   readonly group = new Group();
   private sheet: Mesh;
-  private lamp: MeshBasicMaterial;
-  private dry = color(palette.cyan).multiplyScalar(1.7);
-  private wet = color(palette.coral).multiplyScalar(1.9);
 
   constructor(private track: Track, private which: number, theme: Theme) {
     const { ribbon } = track.shortcuts[which];
@@ -644,26 +641,59 @@ export class Tide {
     g.computeVertexNormals();
     this.sheet = lava ? glows(new Mesh(g, lavaMaterial(theme))) : new Mesh(g, new MeshBasicMaterial({ color: color(theme.water.shallow).lerp(color('#ffffff'), 0.12), transparent: true, opacity: 0.72, side: DoubleSide }));
     if (!lava) this.sheet.renderOrder = 1;
-    this.lamp = new MeshBasicMaterial();
-    const m = track.main;
-    const i = m.wrap(m.nearest(ribbon.x[0], ribbon.z[0]) - 12);
-    const posts: BufferGeometry[] = [];
-    const lights: BufferGeometry[] = [];
-    for (const side of [-1, 1]) {
-      const v = side * (m.half[i] + 1.5);
-      const [x, z] = [m.x[i] - m.dz[i] * v, m.z[i] + m.dx[i] * v];
-      const y = track.heightAt(x, z);
-      posts.push(paint(new CylinderGeometry(0.12, 0.2, 2.6, 8).translate(x, y + 1.2, z), '#7a5138'), paint(new CylinderGeometry(0.4, 0.34, 0.16, 12).translate(x, y + 2.5, z), palette.white));
-      lights.push(new SphereGeometry(0.36, 14, 10).translate(x, y + 2.9, z));
-    }
-    const stands = new Mesh(merge(posts), toy());
-    stands.castShadow = true;
-    this.group.add(this.sheet, stands, glows(new Mesh(merge(lights), this.lamp)));
+    this.group.add(this.sheet);
   }
 
   update(time: number) {
     const over = this.track.tideOver(this.which);
     this.sheet.position.y = over + 0.02 * Math.sin(time * 1.7);
-    this.lamp.color.copy(over > 0.12 ? this.wet : this.dry);
   }
+}
+
+/** Waves that wash in from the sea over a stretch of road, `from` to `to`, and slide back out. Only for show: the road is as wet either way. */
+export function createSurf(track: Track, from: number, to: number, theme: Theme) {
+  const m = track.main;
+  const position: number[] = [];
+  const uv: number[] = [];
+  const index: number[] = [];
+  for (let i = from; i <= to; i++) {
+    // The sea is on the right.
+    for (const [k, v] of [m.half[i] + 3.4, -m.half[i] - 1.6].entries()) {
+      position.push(m.x[i] - m.dz[i] * v, m.y[i] + 0.06, m.z[i] + m.dx[i] * v);
+      uv.push(k, (i - from) * m.step);
+    }
+    if (i > from) {
+      const c = (i - from) * 2;
+      index.push(c - 2, c - 1, c, c - 1, c + 1, c);
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(position), 3));
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
+  g.setIndex(index);
+  const material = new MeshBasicMaterial({ color: color(theme.water.shallow), transparent: true, depthWrite: false, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  material.defines = { USE_UV: '' };
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.surfTime = wind;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float surfTime;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float along = vUv.y, wash = 0.0, foam = 0.0;
+        float lace = sin(along * 1.9 + sin(vUv.x * 21.0 + surfTime * 0.7) * 1.6) * sin(vUv.x * 27.0 + sin(along * 1.3 - surfTime * 0.5) * 1.8);
+        // Two sets of waves out of step, so one runs in while the other drains away.
+        for (int k = 0; k < 2; k++) {
+          float f = float(k);
+          float reach = 0.44 + 0.5 * sin(surfTime * (0.8 - f * 0.17) + along * (0.021 + f * 0.013) + f * 2.4) + 0.05 * sin(along * 0.31 + f) + 0.02 * sin(along * 0.9 + surfTime);
+          float inside = reach - vUv.x;
+          wash = max(wash, smoothstep(0.0, 0.03, inside) * (0.5 - 0.2 * vUv.x));
+          foam = max(foam, smoothstep(-0.01, 0.015, inside) * (1.0 - smoothstep(0.03, 0.09 + 0.05 * lace, inside)));
+          foam = max(foam, smoothstep(0.35, 0.9, lace) * smoothstep(0.02, 0.1, inside) * (1.0 - smoothstep(0.1, 0.5, inside)) * 0.6);
+        }
+        float ends = smoothstep(0.0, 14.0, along) * (1.0 - smoothstep(${((to - from) * m.step - 14).toFixed(1)}, ${((to - from) * m.step).toFixed(1)}, along));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.97, 0.93), foam);
+        diffuseColor.a = max(wash, foam * 0.92) * ends;`);
+  };
+  const mesh = new Mesh(g, material);
+  mesh.renderOrder = 1;
+  return mesh;
 }

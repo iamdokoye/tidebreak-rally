@@ -13,7 +13,7 @@ const LIE = 3.2;
 const LIE_LOOSE = 9;
 
 type Style = 'tumble' | 'fall' | 'burst' | 'leap';
-const STYLE: Record<string, Style> = { palm: 'fall', crate: 'burst', pots: 'burst', stall: 'burst', fan0: 'leap', fan1: 'leap', fan2: 'leap' };
+const STYLE: Record<string, Style> = { palm: 'fall', trunk: 'fall', pine: 'fall', lamp: 'fall', rock: 'burst', columns: 'burst', crystal: 'burst', hut: 'burst', crate: 'burst', pots: 'burst', stall: 'burst', fan0: 'leap', fan1: 'leap', fan2: 'leap' };
 
 interface Wreck {
   k: number;
@@ -59,7 +59,7 @@ export class Wrecks {
 
   /** `from` is where the car was. */
   smash(k: number, v: Vector3, from: { x: number; z: number }) {
-    const { kind, place, tall, radius, mover } = this.track.breakables[k];
+    const { kind, place, tall, radius, mover, tough } = this.track.breakables[k];
     if (mover) return;
     const middle = tall * 0.45;
     const speed = Math.hypot(v.x, v.z);
@@ -75,6 +75,12 @@ export class Wrecks {
       spin: 1.4 + speed * (0.12 + Math.random() * 0.1),
       turn: new Quaternion().setFromAxisAngle(UP, place.turn),
     });
+    // Tall things come down to the side of whoever drove through, not across the view ahead.
+    if (tough && STYLE[kind] === 'fall') {
+      const aside = (place.z - from.z) * v.x - (place.x - from.x) * v.z >= 0 ? 1 : -1;
+      const wreck = this.wrecks[this.wrecks.length - 1];
+      wreck.axis.applyAxisAngle(UP, -aside * 1.1);
+    }
     // People dive out of its path, to whichever side they were on.
     const wreck = this.wrecks[this.wrecks.length - 1];
     if (wreck.style === 'leap') wreck.v.set(-v.z, 0, v.x).normalize().multiplyScalar(((place.z - from.z) * v.x - (place.x - from.x) * v.z >= 0 ? 1 : -1) * 2.8);

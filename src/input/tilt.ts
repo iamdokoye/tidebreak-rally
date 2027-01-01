@@ -18,12 +18,19 @@ export function rollAngle(beta: number, gamma: number, screenAngle: number): num
   return Math.asin(Math.max(-1, Math.min(1, right))) / RAD;
 }
 
+/** Shown on another site's page, which has to pass the motion sensor on to the game. OpenGame does not. */
+const NOT_HERE = 'The motion sensor is not available on this page. Steer with your thumb instead.';
+/** How long a working sensor may take to say something, in ms. */
+const PATIENCE = 1500;
+
 type PermissionEvent = typeof DeviceOrientationEvent & { requestPermission?: () => Promise<'granted' | 'denied'> };
 
 /** Optional motion steering. */
 export class TiltInput {
   private roll = 0;
   private listening = false;
+  /** Whether the sensor has given a reading. */
+  private heard = false;
 
   /**
    * Must run inside a tap: iOS only shows its permission question then.
@@ -36,14 +43,19 @@ export class TiltInput {
     try {
       const ask = (DeviceOrientationEvent as PermissionEvent).requestPermission;
       if (ask && (await ask.call(DeviceOrientationEvent)) !== 'granted') {
-        return 'Motion access was declined. You can allow it in your browser settings.';
+        return window.self !== window.top ? NOT_HERE : 'Motion access was declined. You can allow it in your browser settings.';
       }
     } catch {
       return 'Tap the tilt switch to allow motion access.';
     }
     window.addEventListener('deviceorientation', this.onTilt);
     this.listening = true;
-    return null;
+    this.heard = false;
+    // Some browsers refuse without a word. Left on, the car would only ever drive straight.
+    for (let waited = 0; waited < PATIENCE && !this.heard && this.listening; waited += 50) await new Promise((r) => setTimeout(r, 50));
+    if (this.heard || !this.listening) return null;
+    this.disable();
+    return window.self !== window.top ? NOT_HERE : 'This device has no motion sensor.';
   }
 
   disable() {
@@ -59,6 +71,7 @@ export class TiltInput {
 
   private onTilt = (e: DeviceOrientationEvent) => {
     if (e.beta === null || e.gamma === null) return;
+    this.heard = true;
     const angle = screen.orientation?.angle ?? (window as { orientation?: number }).orientation ?? 0;
     this.roll = rollAngle(e.beta, e.gamma, angle);
   };

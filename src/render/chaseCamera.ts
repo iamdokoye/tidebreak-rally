@@ -38,12 +38,6 @@ export class ChaseCamera {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Watch another car. */
-  follow(vehicle: Vehicle, view: ChaseCamera['view']) {
-    [this.vehicle, this.view] = [vehicle, view];
-    this.snap();
-  }
-
   /** Cut straight to the right place, after a respawn. */
   snap() {
     this.forward.set(0, 0, -1).applyQuaternion(this.vehicle.current.rotation);

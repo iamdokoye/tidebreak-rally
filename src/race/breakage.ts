@@ -1,6 +1,6 @@
 import { dimensions } from '../config';
 import type { Vehicle } from '../physics/vehicle';
-import { BREAKS, NERVES } from '../track/breakables';
+import { BREAKS, NERVES, SURGE_LOSS } from '../track/breakables';
 import type { Track } from '../track/track';
 
 /**
@@ -24,20 +24,21 @@ export class Breakage {
     return t >= 0 && t < BREAKS[this.track.breakables[k].kind].back ? t : -1;
   }
 
-  /** Knock over whatever this car is touching, and slow it a little for each. */
-  touch(vehicle: Vehicle, who: number) {
+  /** Knock over whatever this car is touching, and slow it a little for each. In a Tide surge that goes for solid things too. */
+  touch(vehicle: Vehicle, who: number, surging = false) {
     const p = vehicle.current.position;
     const bottom = p.y + dimensions.body.bottom;
     for (const end of [-0.8, 0.8]) {
       const x = p.x + vehicle.forward.x * end;
       const z = p.z + vehicle.forward.z * end;
       this.track.breakablesNear(x, z, (k, bx, by, bz) => {
-        const { kind, radius, tall } = this.track.breakables[k];
+        const { kind, radius, tall, tough } = this.track.breakables[k];
         const { loss } = BREAKS[kind];
-        if (!loss || Math.hypot(x - bx, z - bz) > 0.95 + radius || bottom > by + tall || bottom < by - 2 || this.since(k) >= 0) return;
+        if (tough && !surging) return;
+        if (!loss || Math.hypot(x - bx, z - bz) > 0.95 + radius || bottom > by + tall || (bottom < by - 2 && !tough) || this.since(k) >= 0) return;
         this.knock(k, who, vehicle);
         // Heavy cars plough on, and boosting punches through.
-        const keep = 1 - (loss / vehicle.stats.weight) * (vehicle.boost.active ? 0.5 : 1);
+        const keep = 1 - (loss / vehicle.stats.weight) * (surging ? SURGE_LOSS : vehicle.boost.active ? 0.5 : 1);
         vehicle.velocity.x *= keep;
         vehicle.velocity.z *= keep;
       });

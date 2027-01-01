@@ -29,6 +29,10 @@ function missBy(from: Vehicle, to: Vehicle, t: number) {
 /** Still racing, not flattened, and not just back from a hit. */
 const open = (r: Racer) => !r.finished && r.knockLeft <= 0 && r.vehicle.immuneLeft <= 0;
 
+/** Whether two racers are on the same side, and leave each other alone. */
+type Friends = (a: number, b: number) => boolean;
+const nobody: Friends = () => false;
+
 export interface Prey {
   racer: Racer;
   /** Seconds until landing on them. */
@@ -43,14 +47,14 @@ export interface Prey {
  * Who this car would come down on: from a hop made now, or from the one it is in, with no lock-on.
  * The one answer for the overhead warning and the computers.
  */
-export function preyOf(racer: Racer, racers: Racer[]): Prey | null {
+export function preyOf(racer: Racer, racers: Racer[], friends: Friends = nobody): Prey | null {
   const { vehicle } = racer;
   const hopping = vehicle.hopped && vehicle.groundedWheels === 0;
   if (racer.finished || racer.knockLeft > 0 || vehicle.stunLeft > 0 || (!hopping && vehicle.groundedWheels < 2)) return null;
   const { reach } = config.knockout;
   let best: Prey | null = null;
   for (const other of racers) {
-    if (other === racer || !open(other)) continue;
+    if (other === racer || !open(other) || friends(racer.id, other.id)) continue;
     const t = landsIn(vehicle, other.vehicle, hopping ? 0 : config.hop.strength * vehicle.stats.hop);
     if (t <= 0 || t > 1.6) continue;
     const { x, z } = missBy(vehicle, other.vehicle, t);
@@ -78,11 +82,11 @@ export function landedOn(a: Racer, b: Racer) {
 }
 
 /** How soon someone comes down on this racer, 0 to 1, or 0 for nobody. */
-export function overhead(racer: Racer, racers: Racer[]) {
+export function overhead(racer: Racer, racers: Racer[], friends: Friends = nobody) {
   let worst = 0;
   for (const other of racers) {
     if (other === racer || !other.vehicle.hopped) continue;
-    const prey = preyOf(other, racers);
+    const prey = preyOf(other, racers, friends);
     if (prey?.racer === racer) worst = Math.max(worst, clamp(1.1 - prey.t, 0.4, 1));
   }
   return worst;

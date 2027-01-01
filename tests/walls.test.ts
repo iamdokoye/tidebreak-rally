@@ -48,8 +48,8 @@ describe.each(['coral', 'ember', 'frost'] as const)('walls and cliffs of %s', (m
   it('hold up a car that lands on them, and let it back down onto the road', () => {
     const track = trackFor(map);
     const m = track.main;
-    // Stone walls with a good length of the same ahead.
-    const spots = edges(map).filter(({ i, side }) => [0, 5, 10, 15].every((k) => m.edge[side > 0 ? 1 : 0][m.wrap(i + k)] === 1));
+    // Stone walls with a good length of the same ahead, and no sharp bend to run off the top of.
+    const spots = edges(map).filter(({ i, side }) => [0, 5, 10, 15].every((k) => m.edge[side > 0 ? 1 : 0][m.wrap(i + k)] === 1 && Math.abs(m.curvature[m.wrap(i + k)]) < 1 / 60));
     expect(spots.length).toBeGreaterThan(3);
     for (const { i, side } of spots) {
       const car = dropOn(map, i, side, 1.4, 10);

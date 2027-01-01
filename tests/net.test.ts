@@ -56,9 +56,9 @@ class Wire {
   }
 }
 
-/** Drives for a player. In a knockout it jumps on people too. */
+/** Drives for a player. */
 const brain = ({ race, me }: HostGame | GuestGame, seed: number) =>
-  race.knockout ? new AiDriver(track, race.racers[me], seeded(seed), 'hard', race.racers, () => false, true) : new AiDriver(track, race.racers[me], seeded(seed));
+  new AiDriver(track, race.racers[me], seeded(seed));
 
 function party(guests: Player[], wires: Wire[], rules = defaultRules()) {
   const host = new HostGame(track, [A, ...guests], {}, rules);
@@ -169,7 +169,7 @@ describe('online play', () => {
     let toldAt = 0;
     let shown = 0;
     for (let i = 0; i < 60 * 6; i++) {
-      armed ||= i > 50;
+      armed ||= i > 85;
       step();
       for (const e of g.takeEvents()) if (e.type === 'smash' && e.racer === g.me) [shown, shownAt] = [shown + 1, shownAt || i];
       for (const e of host.takeEvents()) if (e.type === 'smash' && e.racer === wire.racer) toldAt ||= i;
@@ -182,35 +182,88 @@ describe('online play', () => {
     expect(mine.drawOffset.length()).toBeLessThan(0.5);
   });
 
-  it('plays a knockout: a guest can flatten someone, and everyone sees the same cars go out', () => {
-    let byGuest = 0;
-    for (let seed = 1; seed <= 6 && byGuest === 0; seed++) {
-      const wire = new Wire(0.07, 0.02, 0.02, seed);
-      const p = party([B], [wire], { mode: 'knockout', level: 'medium', map: 'coral' });
-      const told = { host: [] as string[], guest: [] as string[] };
-      const note = (who: 'host' | 'guest', events: { type: string; racer: number; by?: number }[]) => told[who].push(...events.filter((e) => e.type === 'knock' || e.type === 'drop').map((e) => `${e.type} ${e.racer} ${e.by}`));
-      const left = () => p.host.race.racers.filter((r) => !r.out).length;
-      let extra = 60;
-      for (let i = 0; i < 60 * 260 && extra > 0; i++) {
-        p.step();
-        note('host', p.host.takeEvents());
-        const { game } = p.seats[0];
-        if (game) note('guest', game.takeEvents());
-        if (left() === 1) extra--;
-      }
-      const { race, me } = p.seats[0].game!;
-      expect(left()).toBe(1);
-      expect(told.guest).toEqual(told.host);
-      expect(told.host).toHaveLength(7);
-      race.racers.forEach((r, i) => {
-        const { out, by, knocks, place } = p.host.race.racers[i];
-        expect(r).toMatchObject({ by, knocks, place });
-        expect(r.out).toBeCloseTo(out, 1);
+  it('lets a guest in a Tide surge drive through a big rock, and the host agrees', () => {
+    const wire = new Wire(0.09, 0.02);
+    const [ours, theirs] = [new Track(coralRun), new Track(coralRun)];
+    const host = new HostGame(ours, [A, B], {}, defaultRules());
+    let guest: GuestGame | null = null;
+    wire.racer = host.race.racers.findIndex((r) => r.player === B.id);
+    host.connect(B.id, wire.link('guest'));
+    const step = (throttle: number) => {
+      wire.tick((to, m) => {
+        if (to === 'host') host.receive(B.id, m);
+        else if (m.t === 'start') guest = new GuestGame(theirs, m, wire.link('host'));
+        else guest?.receive(m);
       });
-      byGuest += race.racers[me].knocks;
+      host.step(DT, noInput());
+      guest?.step(DT, { ...noInput(), throttle });
+    };
+    for (let i = 0; i < 60 * 6; i++) step(0);
+    const g = guest! as GuestGame;
+    // A rock on open, level, dry ground with nothing else near.
+    const flat = (p: { x: number; y: number; z: number }) => [-20, -10, 10, 18].every((d) => Math.abs(ours.terrain(p.x, p.z + d) - p.y) < 1.5 && ours.clearOfThings(p.x, p.z + d, 3));
+    const k = ours.breakables.findIndex((b) => b.kind === 'rock' && b.radius < 3 && b.place.y > 1 && flat(b.place));
+    expect(k).toBeGreaterThan(-1);
+    const { place, radius } = ours.breakables[k];
+    const racer = host.race.racers[wire.racer];
+    racer.surge = 5;
+    racer.vehicle.reset({ x: place.x, y: place.y + 1, z: place.z + radius + 14, heading: 0 });
+    racer.progress = ours.locate(place.x, place.y, place.z + radius + 14).s; // or it is put back where it was on the lap
+    g.takeEvents();
+    host.takeEvents();
+    let shown = 0;
+    let told = 0;
+    let worst = 0;
+    for (let i = 0; i < 90; i++) {
+      step(1);
+      shown += g.takeEvents().filter((e) => e.type === 'smash' && e.n === k).length;
+      told += host.takeEvents().filter((e) => e.type === 'smash' && e.n === k).length;
+      if (i > 30) worst = Math.max(worst, g.race.racers[g.me].vehicle.drawOffset.length());
     }
-    expect(byGuest).toBeGreaterThan(0);
-  }, 60000);
+    expect([told, shown]).toEqual([1, 1]);
+    expect(ours.isDown(k) && theirs.isDown(k)).toBe(true);
+    expect(worst).toBeLessThan(1);
+  });
+
+  it.each([0, 1])('knocks a car out online and puts it back: everyone sees the same, and a flattened guest drives on (racer %i on top)', (who) => {
+    const wire = new Wire(0.07, 0.02, 0.02, 3);
+    const p = party([B], [wire], { mode: 'duel', level: 'medium', map: 'coral' });
+    for (let i = 0; i < 60 * 12; i++) p.step();
+    const guest = p.seats[0].game!;
+    const { race, me } = p.host;
+    const [top, under] = who ? [guest.me, me] : [me, guest.me];
+    const told = { host: [] as string[], guest: [] as string[] };
+    const note = () => {
+      for (const [side, game] of [['host', p.host], ['guest', guest]] as const) told[side].push(...game.takeEvents().filter((e) => e.type === 'knock').map((e) => `${e.racer} ${e.by}`));
+    };
+    note();
+    told.host.length = told.guest.length = 0;
+    // Dropped onto the other car, as from a hop.
+    const [a, b] = [race.racers[top].vehicle, race.racers[under].vehicle];
+    b.immuneLeft = 0;
+    a.current.position.copy(b.current.position).y += 1.5;
+    a.previous.position.copy(a.current.position);
+    a.velocity.copy(b.velocity).y -= 3;
+    Object.assign(a, { hopped: true, groundedWheels: 0, airTime: 0.5, stunLeft: 0 });
+    let [seen, longest] = [0, 0];
+    for (let i = 0; i < 60 * 2; i++) {
+      p.step();
+      note();
+      if (guest.race.racers[under].knockLeft > 0) seen++;
+    }
+    expect(told.host).toEqual([`${under} ${top}`]);
+    expect(told.guest).toEqual(told.host);
+    expect(seen).toBeGreaterThan(90);
+    for (let i = 0; i < 60 * 4; i++) {
+      p.step();
+      if (i > 90) longest = Math.max(longest, guest.race.racers[guest.me].vehicle.drawOffset.length());
+    }
+    expect(race.racers[under].knockLeft).toBe(0);
+    expect(guest.race.racers[under].knockLeft).toBe(0);
+    expect(race.racers[under].vehicle.speed).toBeGreaterThan(5);
+    for (const r of guest.race.racers) expect(r.vehicle.current.position.distanceTo(race.racers[r.id].vehicle.current.position)).toBeLessThan(8);
+    expect(longest).toBeLessThan(1.5);
+  });
 
   it('runs a full room of eight, with everyone seen where they are now', () => {
     const guests = Array.from({ length: 7 }, (_, i): Player => ({ id: `guest${i}`, name: `G${i}`, buggy: i % 4, driver: i % 4 }));

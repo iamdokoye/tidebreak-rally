@@ -1,64 +1,76 @@
 import { SMALL_PALM } from './breakables';
 import { lerp, seeded } from '../core/math';
 import type { Gap, Node, SectionStyle } from './ribbon';
-import { gapAt, node, SIZE, smooth, type Layout, type Track } from './track';
+import { gapAt, hopAt, node, SIZE, smooth, streets, type Layout, type Track } from './track';
 
 const STYLES: Record<string, SectionStyle> = {
   beach: { surface: 'packed' },
-  village: { surface: 'packed', cobbled: true, edge: ['stone', ''] },
-  grove: { surface: 'packed' },
+  village: { surface: 'packed', cobbled: true, edge: ['', 'stone'] },
+  climb: { surface: 'packed', edge: ['', 'cliff'] },
   tunnel: { surface: 'packed', walls: true, roof: 'arches' },
-  boardwalk: { surface: 'metal', walls: true, pier: true },
+  // The hairpin at the top of the sea cliffs, with a wall round the outside.
+  point: { surface: 'packed', edge: ['stone', ''] },
+  summit: { surface: 'packed' },
+  // Walled on both sides, as the gorge road runs right below.
+  crest: { surface: 'packed', edge: ['stone', 'stone'] },
+  bridge: { surface: 'metal', walls: true, pier: true, floor: 3 },
+  grove: { surface: 'packed' },
+  surf: { surface: 'wet' },
   jump: { surface: 'metal', pier: true },
   landing: { surface: 'packed' },
+  boardwalk: { surface: 'metal', walls: true, pier: true },
   cave: { surface: 'wet', walls: true, roof: 'sealed' },
   gorge: { surface: 'packed', edge: ['cliff', 'cliff'] },
-  climb: { surface: 'packed', edge: ['', 'cliff'] },
-  summit: { surface: 'packed', edge: ['cliff', ''] },
-  bridge: { surface: 'metal', walls: true, pier: true, floor: 3 },
-  descent: { surface: 'packed', edge: ['cliff', ''] },
-  planks: { surface: 'metal', pier: true },
+  planks: { surface: 'metal', pier: true, floor: 12 },
   ridge: { surface: 'packed' },
   creek: { surface: 'wet' },
 };
 
-/** Out of the village, through the jungle and the arches, over the wreck, under the hill, then up around it and back across the gorge. */
-const MAIN: Node[] = [
-  node(-110, 236, 1.4, 6.2, 'beach'), node(-20, 238, 1.3, 6.2, 'beach'), node(24, 238, 1.4, 6, 'village'), node(80, 236, 1.7, 5.8, 'village'), node(168, 228, 2.4, 5.8, 'village'),
-  node(222, 218, 3, 5.8, 'grove'), node(266, 197, 3.8, 5.6, 'grove'), node(290, 163, 4.2, 5.4, 'grove'), node(253, 121, 5.5, 5.4, 'grove'), node(216, 78, 6, 5.4, 'grove'), node(253, 34, 5, 5.4, 'grove'), node(290, -8, 5.5, 5.6, 'grove'),
-  node(306, -52, 7, 5.6, 'tunnel'), node(308, -100, 8, 5.4, 'tunnel'), node(286, -150, 8, 5.4, 'tunnel'), node(240, -186, 6.5, 5.2, 'tunnel'),
-  node(176, -205, 4.2, 4.8, 'boardwalk'), node(90, -209, 3.6, 4.8, 'boardwalk'), node(14, -199, 4, 5.2, 'boardwalk'),
-  node(-44, -186, 4.6, 6.6, 'jump'), node(-128, -164, 3.4, 7.4, 'landing'),
-  node(-184, -148, 2, 6, 'cave'), node(-240, -120, 0.4, 5.4, 'cave'), node(-278, -72, -0.2, 5.4, 'cave'), node(-288, -20, 0.3, 5.6, 'cave'),
-  node(-284, 26, 2, 5.4, 'gorge'), node(-272, 74, 5, 5.4, 'gorge'), node(-246, 116, 9, 5.6, 'climb'), node(-198, 142, 14, 5.6, 'climb'), node(-140, 144, 19, 5.6, 'climb'),
-  node(-96, 128, 23, 6, 'summit'), node(-78, 96, 25.5, 6.4, 'summit'), node(-88, 60, 25, 6, 'summit'), node(-122, 40, 23, 5.4, 'summit'), node(-172, 32, 20.5, 5, 'summit'),
-  node(-226, 30, 18, 4.8, 'bridge'), node(-284, 34, 16.6, 4.8, 'bridge'), node(-330, 50, 15.2, 5, 'descent'),
-  node(-358, 88, 12, 5.4, 'descent'), node(-366, 134, 7.5, 5.4, 'descent'), node(-364, 180, 3.6, 5.8, 'descent'),
-  node(-344, 220, 1.9, 6.4, 'beach'), node(-304, 242, 1.4, 6.4, 'beach'), node(-240, 243, 1.4, 6.2, 'beach'), node(-180, 237, 1.4, 6.2, 'beach'),
-];
+/**
+ * Through the village, up the sea cliffs and round the hairpin at the top. Over the hill and the high bridge, down through the jungle, flat
+ * out along the surf and over the wreck. Back across the lagoon, through the cave, and out of the gorge under its own bridge.
+ */
+const MAIN: Node[] = streets([
+  [40, 212, 1.4, 6.4, 'beach'], [-36, 212, 1.4, 6, 'village'],
+  [-196, 212, 2.6, 6, 'village', 32], [-216, 190, 3.4, 5.8, 'climb'], [-262, 148, 7, 5.6, 'climb', 34], [-265, 126, 9, 5.6, 'tunnel'],
+  [-270, 78, 13, 5.8, 'point'], [-272, 42, 15, 6.4, 'point', 19], [-232, 42, 16.6, 6.4, 'point', 19], [-232, 76, 18.4, 5.8, 'summit'],
+  [-232, 114, 21, 6, 'summit', 20], [-150, 112, 24.4, 6, 'summit', 26], [-96, 40, 26, 6, 'summit', 24], [-36, 100, 25.2, 5.8, 'summit', 25], [3.6, 76, 24.4, 5.6, 'crest'], [30, 60, 24, 5.6, 'crest', 34],
+  [66, 60, 22.6, 4.9, 'bridge'], [184, 60, 21, 4.9, 'bridge'], [204, 60, 20.4, 5.6, 'grove'],
+  [222, 60, 19.6, 5.8, 'grove', 26], [288, 8, 15.6, 5.8, 'grove', 23], [220, -50, 10.4, 5.8, 'grove', 23], [284, -108, 5.4, 5.8, 'grove', 23], [208, -212, 2, 6, 'grove', 30],
+  [176, -212, 0.7, 6.6, 'surf'], [20, -212, 0.6, 6.6, 'surf'], [-6, -212, 1.6, 6.4, 'jump'], [-64, -212, 2.6, 7.6, 'landing'],
+  [-154, -212, 2.2, 6.8, 'landing', 27], [-154, -112, 3, 6, 'landing', 24], [-104, -112, 3.6, 5.2, 'boardwalk'], [34, -112, 3.2, 5.2, 'boardwalk'],
+  [52, -112, 2.4, 5.6, 'cave'], [124, -112, 0.4, 5.6, 'cave', 34], [124, -24, 0.4, 5.6, 'cave'], [124, -10, 1.2, 5.6, 'gorge'], [124, 60, 3.2, 5.6, 'gorge'],
+  [124, 146, 2.4, 6, 'beach'], [124, 212, 1.4, 6.4, 'beach', 40],
+]);
 
-const MAIN_GAPS: Gap[] = [gapAt(-72, -179, 32, 4, 32)];
+const MAIN_GAPS: Gap[] = [gapAt(-38, -212, 28, 3.6, 30), hopAt(-190, 113.2, 1.6)];
 
 const SHORTCUTS: Layout['shortcuts'] = [
   {
-    // Straight along the creek bed instead of round the jungle's first bend, while the tide is out.
+    // Straight on down the creek bed to the sea instead of round the jungle's last bends, while the tide is out.
     name: 'Low Tide Creek',
-    nodes: [node(204, 222, 0, 4.2, 'creek'), node(220, 197, 1.7, 4.8, 'creek'), node(214, 160, 1.1, 4.8, 'creek'), node(210, 122, 1.9, 4.8, 'creek'), node(217, 76, 0, 5, 'creek')],
+    nodes: [node(234, -38, 0, 5, 'creek'), node(216, -66, 8, 5.4, 'creek'), node(203, -95, 4, 5.6, 'creek'), node(192, -125, 1.4, 5.6, 'creek'), node(181, -155, 1.1, 5.6, 'creek'), node(166, -185, 1, 5.4, 'creek'), node(142, -210, 0, 5, 'creek')],
+    pads: [60, 130, 200],
     gaps: [],
   },
   {
-    // Bare planks over the inlet, skipping a whole S-bend. No rails, and a missing section.
-    name: 'Broken Pier',
-    nodes: [node(287, 176, 0, 3.6, 'planks'), node(299, 140, 4.6, 3.4, 'planks'), node(304, 105, 4.8, 3.2, 'planks'), node(304, 62, 4.8, 4.4, 'planks'), node(301, 24, 5, 4.2, 'planks'), node(292, -10, 0, 3.6, 'planks')],
-    gaps: [gapAt(304, 92, 13, 1.6, 15)],
+    // Bare planks through the treetops, past the jungle's first bend. No rails, and a missing section.
+    name: 'Treetop Planks',
+    nodes: [node(210, 60, 0, 5, 'planks'), node(227, 54.5, 19, 5, 'planks'), node(237, 42, 17.9, 5, 'planks'), node(240.5, 24, 16.8, 5, 'planks'), node(239, 3, 15, 5.2, 'planks'), node(236, -18, 12.8, 5.4, 'planks'), node(233, -34, 11.6, 5.4, 'planks'), node(229, -50, 0, 5.4, 'planks')],
+    pads: [34, 110],
+    gaps: [gapAt(240, 13, 12, 1.3, 14)],
   },
   {
-    // Straight up the hill inside the big climb, narrow, and across the blowhole.
+    // Straight on along the ridge where the road dips away at the summit, and across the blowhole.
     name: 'Blowhole Leap',
-    nodes: [node(-268, 82, 0, 4.4, 'ridge'), node(-228, 95, 11, 4, 'ridge'), node(-184, 102, 17, 3.8, 'ridge'), node(-140, 104, 21.5, 3.8, 'ridge'), node(-108, 101, 24.5, 4.2, 'ridge'), node(-79, 87, 0, 4.6, 'ridge')],
-    gaps: [gapAt(-172, 103, 14, 1.9, 15)],
+    nodes: [node(-166, 112, 0, 5, 'ridge'), node(-140, 110, 24.8, 5, 'ridge'), node(-112, 105, 25.8, 5, 'ridge'), node(-82, 100, 25.9, 5, 'ridge'), node(-56, 97, 25.6, 5, 'ridge'), node(-34, 93, 0, 5, 'ridge')],
+    pads: [30, 145],
+    gaps: [gapAt(-102, 103, 12, 1.5, 13)],
   },
 ];
+
+/** Salt water behind the beach, under the boardwalk. */
+const LAGOON = { x: -40, z: -160, long: 82, wide: 36 };
 
 const bounds = { minX: -670, maxX: 640, minZ: -500, maxZ: 530, cell: 5 };
 
@@ -89,9 +101,9 @@ function dress(track: Track) {
   };
   const from = m.section.indexOf('village');
   const to = m.section.lastIndexOf('village');
-  for (let i = from + 3; i < to - 4; i++) if (house(i, -1, 2.6 + random() * 0.8, 2.3, 1 + random() * 0.2)) i += 3;
-  for (let i = from + 5; i < to - 8; i++) if (random() < 0.45 && house(i, 1, 2.2 + random(), -0.1, 0.95 + random() * 0.15)) i += 3;
-  for (let i = from; i < to; i += 13) for (const side of [-1, 1]) house(i, side, 15 + random() * 5, side < 0 ? 2.4 : 0, 1.1 + random() * 0.3);
+  for (let i = from + 3; i < to - 4; i++) if (house(i, 1, 2.6 + random() * 0.8, 2.3, 1 + random() * 0.2)) i += 3;
+  for (let i = from + 5; i < to - 8; i++) if (random() < 0.45 && house(i, -1, 2.2 + random(), -0.1, 0.95 + random() * 0.15)) i += 3;
+  for (let i = from; i < to; i += 13) for (const side of [-1, 1]) house(i, side, 15 + random() * 5, side > 0 ? 2.4 : 0, 1.1 + random() * 0.3);
   /** Small things standing at the roadside. */
   const small = (kind: string, i: number, side: number, beyond: number, solid: number, scale = 1, tall = 1.3) => {
     const p = beside(m.wrap(i), side, beyond);
@@ -101,22 +113,22 @@ function dress(track: Track) {
   };
   for (let i = from + 2; i < to; i += 5) {
     const kind = ['barrel', 'pots', 'barrel', 'nets'][Math.floor(random() * 4)];
-    small(kind, i, 1, 1.3 + random() * 0.8, 0.55, 0.9 + random() * 0.3);
-    if (random() < 0.6) small('barrel', i + 1, 1, 1.4 + random(), 0.55, 0.9 + random() * 0.3);
+    small(kind, i, -1, 1.3 + random() * 0.8, 0.55, 0.9 + random() * 0.3);
+    if (random() < 0.6) small('barrel', i + 1, -1, 1.4 + random(), 0.55, 0.9 + random() * 0.3);
   }
   // Barrels stacked where the road changes, parasols and boats on the beaches, and people at the start.
   for (let i = 0; i < m.count; i += 3) {
     if (m.walls[i] || m.pier[i] || m.gap[i]) continue;
     for (const side of [-1, 1]) {
       if (risen(i, side)) continue;
-      const beach = m.section[i] === 'beach';
+      const beach = m.section[i] === 'beach' || m.section[i] === 'surf' || m.section[i] === 'landing';
       if (beach && random() < 0.12) small('parasol', i, side, 5 + random() * 8, 0.25, 0.95 + random() * 0.25, 2.4);
       if (beach && random() < 0.05) small('boat', i, side, 6 + random() * 9, 1.3, 1, 1);
       if (m.section[i] !== 'village' && random() < 0.07) for (const k of [0, 1, 2]) small('barrel', i + (k >> 1), side, 1.6 + (k % 2) * 1.2, 0.55, 0.9 + random() * 0.25);
     }
   }
   for (let i = -34; i < 20; i++) {
-    for (const row of [0, 1]) if (random() < 0.7) small(`fan${Math.floor(random() * 3)}`, i, -1, 3.4 + row * 1.3 + random() * 0.4, 0.3, 0.9 + random() * 0.2, 1.8);
+    for (const row of [0, 1]) if (random() < 0.7) small(`fan${Math.floor(random() * 3)}`, i, 1, 3.4 + row * 1.3 + random() * 0.4, 0.3, 0.9 + random() * 0.2, 1.8);
   }
 
   // ---- Jungle: broad leaves right up to the road, palms leaning over them.
@@ -128,7 +140,7 @@ function dress(track: Track) {
     const place = { x, y, z, scale: age < 0.5 ? 0.5 + age * 0.5 : 1.05 + (age - 0.5) * 0.9, turn: random() * 6.28 };
     track.palms.push(place);
     if (place.scale < SMALL_PALM) track.breakable('palm', place, 0.4, 5 * place.scale);
-    else track.obstacles.push({ x, z, radius: 0.5, top: y + 8 });
+    else track.tough('trunk', place, 0.5, y + 8);
   };
   const jungle = (i: number) => m.section[i] === 'grove' || m.section[i] === 'summit' || m.section[i] === 'climb';
   for (let i = 0; i < m.count; i++) {
@@ -156,17 +168,19 @@ function dress(track: Track) {
     const y = track.terrain(x, z);
     const scale = 1.2 + random() ** 2 * 5;
     if (y < -1.5 || !track.clearOfRoads(x, z, 3 + scale) || !track.clearOfThings(x, z, scale + 1)) return false;
-    track.rocks.push({ x, y, z, scale, turn: random() * 6.28 });
-    track.obstacles.push({ x, z, radius: scale * 0.95, top: y + scale * 0.85 });
+    const place = { x, y, z, scale, turn: random() * 6.28 };
+    track.rocks.push(place);
+    track.tough('rock', place, scale * 0.95, y + scale * 0.85);
     return true;
   });
-  for (const [x, z, side] of [[-300, 243, 1], [-240, 243, -1], [-200, 239, 1], [-80, 237, 1], [-128, -164, 1], [278, 185, 1]]) {
+  for (const [x, z, side] of [[124, 160, -1], [70, 212, -1], [0, 212, -1], [180, -212, -1], [-100, -212, 1], [-154, -160, 1]]) {
     const i = at(x, z);
     const p = beside(i, side, 9);
     const y = track.terrain(p.x, p.z);
     if (y < -1 || !track.clearOfThings(p.x, p.z, 5)) continue;
-    track.huts.push({ x: p.x, y, z: p.z, scale: 1, turn: p.turn });
-    track.obstacles.push({ x: p.x, z: p.z, radius: 3.4, top: y + 6 });
+    const place = { x: p.x, y, z: p.z, scale: 1, turn: p.turn };
+    track.huts.push(place);
+    track.tough('hut', place, 3.4, y + 6);
   }
   // Reeds, boats and boulders along the creek, and scrub up the hill.
   for (const { ribbon } of track.shortcuts) {
@@ -188,8 +202,9 @@ function dress(track: Track) {
           else {
             const scale = 1 + random() * 1.3;
             const y = track.heightAt(p.x, p.z);
-            track.rocks.push({ x: p.x, y, z: p.z, scale, turn: random() * 6.28 });
-            track.obstacles.push({ x: p.x, z: p.z, radius: scale * 0.95, top: y + scale * 0.85 });
+            const place = { x: p.x, y, z: p.z, scale, turn: random() * 6.28 };
+            track.rocks.push(place);
+            track.tough('rock', place, scale * 0.95, y + scale * 0.85);
           }
         }
         const q = spot(4 + random() * 10);
@@ -211,7 +226,7 @@ function dress(track: Track) {
   }
 
   // Giant crabs go back and forth between the dunes and the sea.
-  for (const [x, z, period, phase] of [[-316, 238, 9, 0], [-262, 244, 7.5, 2], [-150, -157, 8, 1]]) {
+  for (const [x, z, period, phase] of [[124, 164, 9, 0], [82, -212, 7.5, 2], [-154, -162, 8, 1]]) {
     track.movers.push({ kind: 'crab', s: track.find(x, z), reach: 10, period, phase, radius: 1.35, height: 1.5 });
   }
 }
@@ -224,15 +239,16 @@ export const coralRun: Layout = {
   gaps: MAIN_GAPS,
   shortcuts: SHORTCUTS,
   tides: [{ shortcut: 0, period: 64, first: 22 }],
-  land: (x, z, natural, beyond, inside) =>
-    inside
+  land: (x, z, natural, beyond, inside) => {
+    // The sea comes right up to the road along the surf.
+    const shore = z < -205 * SIZE && x > -20 * SIZE ? 3 : 13;
+    const h = inside
       ? natural + hills(x, z) * 3 * smooth(4, 40, beyond) + smooth(10, 70, beyond) * 2
-      : natural + hills(x, z) * smooth(8, 30, beyond) - Math.max(0, beyond - 13) * 0.21,
-  // Where speed matters: off the line, into the jump, out of the cave, off the bridge and on the sprint.
-  pads: (track) => {
-    const jump = track.main.gaps[0].from * track.main.step;
-    return [[150 * SIZE, 0], [jump - 56, -2.6], [jump - 56, 2.6], [track.find(-285, 10), 0], [track.find(-344, 66), -1.5], [track.find(-215, 241), 2]];
+      : natural + hills(x, z) * smooth(8, 30, beyond) - Math.max(0, beyond - shore) * 0.21;
+    return lerp(-3.2, h, smooth(0.72, 1.12, Math.hypot((x / SIZE - LAGOON.x) / LAGOON.long, (z / SIZE - LAGOON.z) / LAGOON.wide)));
   },
-  capsules: [[60, 237], [236, 56], [310, -116], [100, -209], [-205, -139], [-172, 145], [-180, 32], [-285, 243]],
+  // Where speed matters: off the line, out of the hairpin, onto the bridge, between the jungle's bends, into the surf, up to the wreck and out of the gorge.
+  pads: (track) => [[150, 0], [track.find(-232, 68), 0], [track.find(70, 60), 0], [track.find(252, -23), 0], [track.find(168, -212), -2.4], [track.find(60, -212), 2.6], [track.find(-94, -112), 0], [track.find(124, 120), 0]],
+  capsules: [[-90, 212], [-232, 90], [-66, 70], [150, 60], [256, -24], [100, -212], [-30, -112], [124, 30]],
   dress,
 };

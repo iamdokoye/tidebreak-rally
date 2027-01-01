@@ -84,6 +84,8 @@ const KINDS = [
   () => tower([{ from: 0, to: 0.74, size: 1 }, { from: 0.74, to: 0.93, size: 0.74 }, { from: 0.93, to: 1, size: 0.42 }], 0.16),
   () => tower([{ from: 0, to: 0.97, size: 1 }, { from: 0.965, to: 1, size: 0.86 }], 0.34),
   () => tower([{ from: 0, to: 0.86, size: 1 }, { from: 0.86, to: 1, size: 0.62 }], 0.97),
+  // Flat-topped, to carry the road.
+  () => tower([{ from: 0, to: 1, size: 1 }], 0.06),
 ];
 
 /** Walls with rows of windows worked out in the shader: glass by day, about half of them lit at dusk. */
@@ -160,7 +162,8 @@ const ferry = () => {
 };
 
 /** Everything that stands in Lantern Bay besides the road itself. */
-export function createCity(track: Track): Group {
+/** `lamps` are the street lamps' posts and heads, a copy of each per `track.lamps`. */
+export function createCity(track: Track): { group: Group; lamps: InstancedMesh[] } {
   const group = new Group();
   const random = seeded(64);
   const m = new Matrix4();
@@ -206,7 +209,7 @@ export function createCity(track: Track): Group {
     if (b.height > 42) {
       roof.push(paint(new CylinderGeometry(0.12, 0.3, 9, 6).translate(b.x, top + 4.3, b.z), palette.metal));
       beacons.push(paint(new SphereGeometry(0.42, 8, 6).translate(b.x, top + 9, b.z), palette.coral, 1.9));
-    } else if (b.kind !== 2) roof.push(paint(new CylinderGeometry(1.1, 1.1, 2, 12).translate(b.x + b.hx * 0.15, top + 0.8, b.z), palette.metal));
+    } else if (b.kind < 2) roof.push(paint(new CylinderGeometry(1.1, 1.1, 2, 12).translate(b.x + b.hx * 0.15, top + 0.8, b.z), palette.metal));
   }
   solid(merge(roof), { roughness: 0.6 });
 
@@ -221,7 +224,7 @@ export function createCity(track: Track): Group {
     mesh.rotation.y = b.turn + Math.PI;
     group.add(mesh);
   };
-  track.buildings.filter((b) => b.kind !== 2 && b.hz < 12.1 && b.hx > 7.5).slice(0, 130).filter((_, i) => i % 7 === 0).forEach(front);
+  track.buildings.filter((b) => b.kind < 2 && b.hz < 12.1 && b.hx > 7.5).slice(0, 130).filter((_, i) => i % 7 === 0).forEach(front);
 
   // Street lamps.
   const post = merge([
@@ -243,7 +246,7 @@ export function createCity(track: Track): Group {
   const r = track.main;
   const pillars: BufferGeometry[] = [];
   for (let i = 0; i < r.count; i += 13) {
-    if (!r.pier[i] || r.gap[i] || r.section[i] === 'docks') continue;
+    if (!r.pier[i] || r.gap[i] || r.section[i] === 'docks' || r.section[i] === 'rooftop') continue;
     const land = Math.min(track.terrain(r.x[i], r.z[i]), r.y[i]) - 2;
     const top = r.y[i] - 1.2;
     if (top - land < 2.5) continue;
@@ -272,5 +275,5 @@ export function createCity(track: Track): Group {
       mesh.scale.setScalar(1.25);
     }
   }
-  return group;
+  return { group, lamps: [posts, heads] };
 }

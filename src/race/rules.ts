@@ -15,18 +15,16 @@ export type Level = keyof typeof LEVELS;
 export const MODES = {
   coop: { name: 'Co-op', blurb: 'All of you against the computer. Your items never hurt each other.', computers: true, friends: true, players: 1 },
   duel: { name: 'Versus', blurb: 'Players only, everyone for themselves. First home wins.', computers: false, friends: false, players: 2 },
-  knockout: { name: 'Knockout', blurb: 'Hop onto a car to knock it out. Everyone for themselves, last one left wins.', computers: true, friends: false, players: 1 },
   trial: { name: 'Time trial', blurb: 'Three laps alone against your best ghost. No items, pure lines.', computers: false, friends: false, players: 1 },
 } as const;
 export type Mode = keyof typeof MODES;
 
 /** Modes offered in a multiplayer room. */
-export const ROOM_MODES = { coop: MODES.coop, duel: MODES.duel, knockout: MODES.knockout } as const;
+export const ROOM_MODES = { coop: MODES.coop, duel: MODES.duel } as const;
 
 /** What there is to pick from on your own. */
 export const SOLO = {
   coop: { name: 'Race', blurb: 'Three laps against seven drivers. First home wins.' },
-  knockout: { name: 'Knockout', blurb: 'Hop onto a car to knock it out. Last one left wins.' },
   trial: { name: 'Time trial', blurb: 'Three laps alone against your saved best ghost. No items.' },
 } as const;
 /** The rules for racing on your own: nobody there to play Versus with. */
@@ -62,8 +60,8 @@ export interface Twist {
   bare?: boolean;
   /** Seconds between drop-outs of whoever is last. */
   dropEvery?: number;
-  /** Hopping onto a car flattens and knocks it out, outside knockout mode. */
-  knockout?: boolean;
+  /** The computers never hop onto anyone. Players still can. */
+  truce?: boolean;
 }
 
 export const defaultRules = (): Rules => ({ mode: 'coop', level: 'medium', map: 'coral' });

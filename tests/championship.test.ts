@@ -42,7 +42,7 @@ group('the championship', () => {
       expect(new Set(stages.map((s) => s.goal.kind)).size).toBeGreaterThan(8);
       expect(BUGGIES[boss.buggy]).toBeDefined();
       expect(DRIVERS[boss.driver].boss).toBe(true);
-      expect(setup(CHAPTERS[0], 0).twist.knockout).toBe(true);
+      expect(setup(CHAPTERS[0], 0).twist.truce).toBe(true);
     }
   });
 
@@ -74,7 +74,7 @@ group('stage goals', () => {
     mine.place = 1;
     expect(run.stars).toBe(3);
 
-    const stomp = attempt({ goal: { kind: 'knock', need: 2 } }, { knockout: true });
+    const stomp = attempt({ goal: { kind: 'knock', need: 2 } });
     stomp.run.step([news('knock', { racer: 1, by: stomp.mine.id }), news('hit', { racer: 2, by: stomp.mine.id })], DT);
     expect([stomp.run.count, stomp.run.met]).toEqual([2, true]);
   });
@@ -138,7 +138,7 @@ group('stage goals', () => {
     race.racers[run.mark].place = 6;
     expect(run.stars).toBe(1);
 
-    const flattened = attempt({ goal: { kind: 'mark', need: 2 } }, { knockout: true });
+    const flattened = attempt({ goal: { kind: 'mark', need: 2 } });
     flattened.run.step([news('knock', { racer: flattened.run.mark, by: flattened.mine.id })], DT);
     expect([flattened.run.lost, flattened.run.count, flattened.run.met]).toEqual(['', 1, false]);
     flattened.run.step([news('knock', { racer: flattened.run.mark, by: flattened.mine.id })], DT);
@@ -259,20 +259,21 @@ group('stage races', () => {
   });
 
   it('respawns a flattened rival after 3 seconds instead of eliminating them, unless dropped by elimination', () => {
-    const race = raceWith({ knockout: true });
+    const race = raceWith({});
     const track = race.track;
     race.phase = 'racing';
     race.clock = 20;
     const [under, top] = [race.racers[6], race.racers[7]];
-    under.player = 'other';
+    const idle = { throttle: 0, brake: 0, steer: 0, drift: false, boost: false, item: false, hop: false, back: false, swap: false };
+    // Sat still, as the computer would drive off.
+    (race as unknown as { ai: { read: () => unknown }[] }).ai[6].read = () => idle;
     under.vehicle.reset(track.poseAt(44.5, 0));
     top.vehicle.reset(track.poseAt(40, 0));
     under.vehicle.immuneLeft = top.vehicle.immuneLeft = 0;
-    const idle = { throttle: 0, brake: 0, steer: 0, drift: false, boost: false, item: false, hop: false, back: false, swap: false };
-    for (let i = 0; i < Math.round(0.5 / DT); i++) race.step(DT, new Map([['me', idle], ['other', idle]]));
+    for (let i = 0; i < Math.round(0.5 / DT); i++) race.step(DT, new Map([['me', idle]]));
     const pose = track.poseAt(40, 0);
     top.vehicle.velocity.set(pose.dx * 6, 0, pose.dz * 6);
-    const inputs = new Map([['me', { ...idle, hop: true }], ['other', idle]]);
+    const inputs = new Map([['me', { ...idle, hop: true }]]);
     for (let i = 0; i < Math.round(0.9 / DT); i++) {
       race.step(DT, inputs);
       inputs.set('me', idle);

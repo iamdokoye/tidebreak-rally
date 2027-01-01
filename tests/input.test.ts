@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KeyboardInput } from '../src/input/keyboard';
-import { rollAngle } from '../src/input/tilt';
+import { rollAngle, TiltInput } from '../src/input/tilt';
 import { Presses, withDeadZone } from '../src/input/types';
 
 describe('tilt steering', () => {
@@ -70,5 +70,30 @@ describe('item keys', () => {
 
   it('swaps with Z without firing', () => {
     expect(press('KeyZ').read()).toMatchObject({ item: false, swap: true });
+  });
+});
+
+describe('asking for the motion sensor', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const phone = (embedded: boolean, answer: 'granted' | 'denied', reading: object | null) => {
+    const self = {};
+    vi.stubGlobal('screen', { orientation: { angle: 90 } });
+    vi.stubGlobal('DeviceOrientationEvent', { requestPermission: async () => answer });
+    vi.stubGlobal('window', {
+      isSecureContext: true, self, top: embedded ? {} : self, removeEventListener: vi.fn(),
+      addEventListener: (_: string, on: (e: object) => void) => reading && setTimeout(() => on(reading), 20),
+    });
+    return new TiltInput().enable();
+  };
+
+  it('blames the page it is shown on, not the player, when that page keeps the sensor to itself', async () => {
+    expect(await phone(true, 'denied', null)).toContain('not available on this page');
+    expect(await phone(false, 'denied', null)).toContain('browser settings');
+  });
+
+  it('turns itself off when the sensor stays silent, and on when it speaks', async () => {
+    expect(await phone(true, 'granted', null)).toContain('not available on this page');
+    expect(await phone(false, 'granted', { beta: null, gamma: null })).toContain('no motion sensor');
+    expect(await phone(false, 'granted', { beta: 0, gamma: -60 })).toBeNull();
   });
 });
