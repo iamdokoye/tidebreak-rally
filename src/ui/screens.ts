@@ -369,6 +369,22 @@ export class Screens {
     this.actions.chapter(chapter);
   }
 
+  /** Stars, tuning or best times came in from another device. */
+  refresh() {
+    const { progress, chapter, stage } = this;
+    const lost = !stageOpen(progress, chapter, stage);
+    if (this.current !== 'championship' || lost) {
+      this.chapter = currentChapter(progress);
+      this.stage = nextStage(progress, this.chapter);
+    }
+    this.drawGarage();
+    if (this.current === 'home') this.drawRules(this.rules);
+    if (this.current === 'championship') {
+      if (lost) this.showChampionship();
+      else this.drawChampionship();
+    }
+  }
+
   private drawChampionship() {
     const { progress, chapter, stage } = this;
     const { map, stages, boss } = CHAPTERS[chapter];

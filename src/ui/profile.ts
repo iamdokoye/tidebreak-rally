@@ -46,8 +46,18 @@ export const loadTunes = (): Tune[] => {
   }
   return BUGGIES.map(({ id }, i) => cleanTune(i, saved?.[id]));
 };
-export function saveTunes(tunes: Tune[]) {
+const TUNED = `${TUNES}.at`;
+/** When a car was last tuned, in ms, or 0 when that is not known. */
+export const loadTunedAt = (): number => {
   try {
+    return Number(localStorage.getItem(TUNED)) || 0;
+  } catch {
+    return 0;
+  }
+};
+export function saveTunes(tunes: Tune[], at = Date.now()) {
+  try {
+    localStorage.setItem(TUNED, String(at));
     localStorage.setItem(TUNES, JSON.stringify(Object.fromEntries(BUGGIES.map(({ id }, i) => [id, tunes[i]]))));
   } catch {
     // Still applies for this visit.
@@ -96,5 +106,32 @@ export function saveProgress(progress: Progress): boolean {
     return localStorage.getItem(CHAMPIONSHIP) === text;
   } catch {
     return false; // still counts for this visit
+  }
+}
+/** Puts another player's stars in place of the ones here. */
+export function replaceProgress(progress: Progress) {
+  try {
+    if (stored().locked) return;
+    localStorage.removeItem(BACKUP);
+    localStorage.setItem(CHAMPIONSHIP, packSave(progress));
+  } catch {
+    // Still counts for this visit.
+  }
+}
+
+const OWNER = 'tidebreak.owner';
+/** The OpenGame account whose progress is on this device, or '' while it is nobody's in particular. */
+export const loadOwner = () => {
+  try {
+    return localStorage.getItem(OWNER) ?? '';
+  } catch {
+    return '';
+  }
+};
+export function saveOwner(id: string) {
+  try {
+    localStorage.setItem(OWNER, id);
+  } catch {
+    // Asked again next time.
   }
 }

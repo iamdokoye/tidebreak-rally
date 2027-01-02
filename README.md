@@ -126,3 +126,5 @@ Postprocessing 6.39.6 does not list three.js 0.188 as supported yet, so `overrid
 ## OpenGame
 
 `opengame.json` holds the game's details for [OpenGame](https://opengame.io). `opengame check . --build` builds and checks it, `opengame deploy .` uploads a private preview. `src/net/site.ts` uses OpenGame's SDK (`@opengamehq/sdk`, Apache-2.0) for invite links and the page's mute and pause. On any other host it does nothing, and rooms use `#CODE` links.
+
+On OpenGame, championship stars, car tuning and best times also go to the player's cloud save (`src/net/cloud.ts`, `src/ui/save.ts`), so they follow a signed-in player to other devices. Two devices are joined: the most stars, every best time and the latest tuning win. Anywhere else they stay in the browser. Ghosts, settings and the player's name are always per device. Raise `SAVE_FORMAT` when a track or car is added or a save changes shape.

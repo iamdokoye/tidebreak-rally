@@ -10,7 +10,8 @@ import { noInput, type DriveInput } from './input/types';
 import { entrant, GuestGame, HostGame, type Game } from './net/games';
 import type { Player } from './net/protocol';
 import { cleanCode, GuestRoom, HostRoom, type Lobby, type Room, type RoomEvents, type Ticket } from './net/room';
-import { followSite, invitedTo, playable } from './net/site';
+import type { CloudSync } from './net/cloud';
+import { followSite, invitedTo, openCloud, playable } from './net/site';
 import { ITEM_NAMES, warningFor, type Warning } from './race/items';
 import { GhostRecorder, loadGhost, saveGhost, type GhostRun } from './race/ghost';
 import { fillGrid, formatTime, keepCars, Race, seatOf, type RaceEvent } from './race/race';
@@ -29,6 +30,7 @@ import { altLight, themes, type Theme } from './render/themes';
 import { MAPS, trackFor, type MapId } from './track/maps';
 import { changes, DebugPanel, restoreTuning, tunable } from './ui/debugPanel';
 import { Hud, ordinal } from './ui/hud';
+import { gather, putBack } from './ui/save';
 import { loadPlayer, loadProgress, loadRules, loadTunes, savePlayer, saveProgress, saveRules, saveTunes } from './ui/profile';
 import { LoadingScreen } from './ui/loading';
 import { Screens, seatRows } from './ui/screens';
@@ -468,6 +470,7 @@ function settle(at: NonNullable<typeof attemptAt>) {
   if (at.stars > list[at.index]) {
     list[at.index] = at.stars;
     if (!practice) at.unsaved = !saveProgress(stars);
+    cloud?.keep();
   }
   return at.stars;
 }
@@ -498,7 +501,10 @@ const screens = new Screens(find('#screens'), player, rules, stars, tunes, {
   swap: swapMode,
   host: () => void openRoom('Creating a room…', (events) => HostRoom.open(player, roomRules(), events)),
   join: (code) => void joinRoom(code),
-  tune: () => saveTunes(tunes),
+  tune: () => {
+    saveTunes(tunes);
+    cloud?.keep();
+  },
   change: (p) => {
     savePlayer(p);
     if (room) room.update({ ...p });
@@ -510,6 +516,21 @@ const screens = new Screens(find('#screens'), player, rules, stars, tunes, {
   settings: () => settingsMenu.toggle(true),
   click: () => sound.click(),
 });
+
+/** On OpenGame, stars, tuning and best times follow the player to other devices. */
+let cloud: CloudSync | null = null;
+async function syncSaves() {
+  if (practice) return;
+  cloud = await openCloud({
+    read: () => gather(stars, tunes),
+    write: (save, all) => {
+      putBack(save, stars, tunes, all);
+      screens.refresh();
+    },
+  });
+  await cloud?.load();
+}
+const synced = syncSaves().catch(() => {});
 
 // ---- Input -------------------------------------------------------------------
 
@@ -618,6 +639,7 @@ function step(dt: number) {
   const { mode, map: raced } = game.race.rules;
   if (!timed && !room && !attemptAt && mine.finished && (mode === 'trial' || mode === 'coop')) {
     timed = addTime(raced, mode === 'trial' ? 'trial' : 'race', { time: mine.time, bestLap: mine.bestLap, buggy: mine.buggy, driver: mine.driver, name: player.name, at: Date.now() });
+    cloud?.keep();
   }
   if (trialState) {
     trialState.recorder.step(game.race.clock, mine);
@@ -825,6 +847,8 @@ async function open() {
   await warmUp(stage, scenery, view!, track, 4, (share) => progress(0.8 + share * 0.2));
   warmed.add(warmKey(map));
   await invitedTo();
+  // A slow connection holds the menu a moment at most. What comes later is put in when it does.
+  await Promise.race([synced, new Promise((done) => setTimeout(done, 3000))]);
   opened = true;
   loosen();
   if (startWaiting && room?.game) void begin(room.game);

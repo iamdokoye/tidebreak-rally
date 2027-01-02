@@ -1,4 +1,7 @@
 import { og } from '@opengamehq/sdk';
+import { saves } from '@opengamehq/sdk/saves';
+import { CloudSync, type Local } from './cloud';
+import { joinSaves, SAVE_FORMAT, type Save } from '../ui/save';
 
 /**
  * The page around the game. On OpenGame it carries invites and has its own mute and pause.
@@ -22,3 +25,11 @@ export function followSite(on: { pause: (paused: boolean) => void; mute: (muted:
 
 /** The player can act now. */
 export const playable = () => og.ready();
+
+/** Progress that follows a player between devices. Null anywhere but on OpenGame: there it stays in this browser. */
+export async function openCloud(local: Local): Promise<CloudSync | null> {
+  await ready;
+  if (!og.capabilities.includes('saves')) return null;
+  const slot = saves.slot<Save>('main', { version: SAVE_FORMAT, upgrade: (data) => data, merge: joinSaves });
+  return new CloudSync(slot, () => (og.player.signedIn ? og.player.id ?? '' : ''), local);
+}
